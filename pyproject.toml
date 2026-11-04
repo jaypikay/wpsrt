@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cpu = ["torch"]
 cuda = ["torch", "triton"]
 metal = ["torch"]
 rocm = ["torch", "triton", "triton-kernels", "tensorflow-rocm"]
@@ -34,6 +35,18 @@ conflicts = [
         { extra = "metal" },
         { extra = "cuda" },
     ],
+    [
+        { extra = "cpu" },
+        { extra = "rocm" },
+    ],
+    [
+        { extra = "cpu" },
+        { extra = "cuda" },
+    ],
+    [
+        { extra = "cpu" },
+        { extra = "metal" },
+    ],
 ]
 environments = ["sys_platform == 'linux'"]
 package = true
@@ -46,6 +59,7 @@ torch = [
     { index = "rocm72", extra = "rocm" },
     { index = "cuda130", extra = "cuda" },
     { index = "darwin", extra = "metal" },
+    { index = "pytorch-cpu", extra = "cpu" },
 ]
 triton = [
     { index = "rocm72", extra = "rocm" },
@@ -67,6 +81,11 @@ explicit = true
 [[tool.uv.index]]
 name = "darwin"
 url = "https://pypi.org/simple"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [project.scripts]
