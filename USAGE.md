@@ -1,4 +1,4 @@
-# Wpsrt v2.6.1 - Command Usage Overview
+# Wpsrt v2.8.0 - Command Usage Overview
 
 # wpsort
 ```
@@ -27,7 +27,7 @@ Options:
   --help                          Show this message and exit.
 ```
 
-# Wpsrt v2.6.1 - Command Usage Overview
+# Wpsrt v2.8.0 - Command Usage Overview
 
 # wphash
 ```
@@ -43,6 +43,8 @@ Usage: wpsrt  [OPTIONS] [TARGET]
 
       wphash -m tag --refresh
 
+      wphash -m tag --top-k 3
+
       wphash -m tag --clean
 
 Options:
@@ -57,10 +59,12 @@ Options:
                                   stored tags (tag mode only).
   --clean                         Remove hash entries for images no longer on
                                   the filesystem (tag mode only).
+  --top-k INTEGER RANGE           Maximum number of tags to assign per image
+                                  (tag mode only).  [default: 5; x>=1]
   --help                          Show this message and exit.
 ```
 
-# Wpsrt v2.6.1 - Command Usage Overview
+# Wpsrt v2.8.0 - Command Usage Overview
 
 # wpsearch
 ```
@@ -76,11 +80,11 @@ Usage: wpsrt  [OPTIONS] [FILTERS]...
 
       wpsearch tag:'cyberpunk city'
 
-  is equivalent to:
+      is equivalent to:
 
       wpsearch tag:cyberpunk tag:city
 
-  Use --list-tags to show all tags stored in the database.
+    Use --list-tags to show all tags stored in the database.
 
 Options:
   -l, --limit INTEGER  Maximum number of results to display.
@@ -88,7 +92,7 @@ Options:
   --help               Show this message and exit.
 ```
 
-# Wpsrt v2.6.1 - Command Usage Overview
+# Wpsrt v2.8.0 - Command Usage Overview
 
 # wpconvert
 ```
@@ -102,7 +106,7 @@ Options:
   --help                Show this message and exit.
 ```
 
-# Wpsrt v2.6.1 - Command Usage Overview
+# Wpsrt v2.8.0 - Command Usage Overview
 
 # nsfw-inspect
 ```

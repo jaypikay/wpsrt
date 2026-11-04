@@ -451,15 +451,16 @@ def tag_wallpapers(
     left untouched. With ``refresh=True`` every image is re-tagged and its
     previously stored tags are replaced by the current predictions.
 
-    An image is only tagged when at least one predicted tag reaches
-    ``threshold``; images where every tag falls below it are skipped without
-    storing anything.
+    Every processed image receives up to ``top_k`` tags. ``threshold`` only
+    decides whether an image is tagged at all: it must be reached by the most
+    confident prediction. Images whose best tag falls below it are skipped
+    without storing anything.
 
     Args:
-        top_k: Number of tags to assign per image.
+        top_k: Maximum number of tags to assign per image.
         refresh: If True, re-tag all images, replacing existing tags.
-        threshold: Minimum confidence required for a tag to be stored. Defaults
-            to ``Config.tagging_threshold`` when None.
+        threshold: Minimum confidence the best tag must reach for the image to
+            be tagged. Defaults to ``Config.tagging_threshold`` when None.
         clean: If True, first remove hash entries (and their tags) for images
             that can no longer be accessed on the filesystem.
     """
@@ -491,8 +492,8 @@ def tag_wallpapers(
     with click.progressbar(candidates, label="Tagging images") as progress:
         for filename in progress:
             try:
-                tags = tagging.tag_file(filename, top_k=top_k, threshold=threshold)
-                if not tags:
+                tags = tagging.tag_file(filename, top_k=top_k, threshold=None)
+                if not tags or tags[0][1] < threshold:
                     logger.debug(
                         "Skipping %s: no tag above CLIP threshold (%0.2f)",
                         filename,

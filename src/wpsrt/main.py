@@ -126,6 +126,13 @@ def wpsort(
     default=False,
     help="Remove hash entries for images no longer on the filesystem (tag mode only).",
 )
+@click.option(
+    "--top-k",
+    type=click.IntRange(min=1),
+    default=5,
+    show_default=True,
+    help="Maximum number of tags to assign per image (tag mode only).",
+)
 @click.argument(
     "target",
     type=click.Path(exists=True, file_okay=True, dir_okay=True),
@@ -139,6 +146,7 @@ def wphash(
     output: Path | None,
     refresh: bool,
     clean: bool,
+    top_k: int,
 ) -> None:
     """Hash, compare and clean image hashes.
 
@@ -150,18 +158,22 @@ def wphash(
 
         wphash -m tag --refresh
 
+        wphash -m tag --top-k 3
+
         wphash -m tag --clean
     """
     _ = setup_logging()
     target = Path(target)
     logger.info(
-        "wphash invoked: mode=%s hash_method=%s threshold=%s target=%s refresh=%s clean=%s",
+        "wphash invoked: mode=%s hash_method=%s threshold=%s target=%s "
+        "refresh=%s clean=%s top_k=%s",
         mode,
         hash_method,
         threshold,
         target,
         refresh,
         clean,
+        top_k,
     )
     if mode == "hash":
         from .tools.hashing import hash_wallpapers
@@ -182,7 +194,7 @@ def wphash(
     if mode == "tag":
         from .tools.hashing import tag_wallpapers
 
-        tag_wallpapers(refresh=refresh, clean=clean)
+        tag_wallpapers(top_k=top_k, refresh=refresh, clean=clean)
 
 
 def _render_tags_table(rows: list[tuple[str, int]]) -> None:

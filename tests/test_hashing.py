@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from wpsrt.main import wpsearch
+from wpsrt.main import wphash, wpsearch
 from wpsrt.methods import tagging
 from wpsrt.tools import hashing
 
@@ -173,25 +173,75 @@ def test_tag_wallpapers_skips_image_below_threshold(
     assert hashing.get_tagged_filenames() == set()
 
 
-def test_tag_wallpapers_uses_config_threshold(
+def test_tag_wallpapers_stores_multiple_tags_per_image(
     hash_db, temp_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
     img = temp_dir / "img.png"
     img.write_text("image data")
     _insert_hash(hash_db, "u1", img.as_posix())
 
-    received_thresholds: list[float] = []
+    monkeypatch.setattr(
+        tagging,
+        "tag_file",
+        lambda filename, top_k=5, threshold=None: [
+            ("cyberpunk", 0.8),
+            ("city", 0.5),
+            ("futuristic", 0.2),
+        ],
+    )
+
+    hashing.tag_wallpapers(top_k=3)
+
+    matches = hashing.search_image_tags(["cyberpunk"])
+    assert matches
+    assert matches[0][0] == img.as_posix()
+    assert dict(matches[0][1]) == {"cyberpunk": 0.8}
+    stored = hash_db.execute(
+        """SELECT t.name FROM image_tags it JOIN tags t ON t.id = it.tag_id"""
+    ).fetchall()
+    assert {row[0] for row in stored} == {"cyberpunk", "city", "futuristic"}
+
+
+def test_tag_wallpapers_uses_best_tag_for_config_threshold(
+    hash_db, temp_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    img = temp_dir / "img.png"
+    img.write_text("image data")
+    _insert_hash(hash_db, "u1", img.as_posix())
+
+    received_thresholds: list[float | None] = []
 
     def fake_tag_file(filename, top_k=5, threshold=None):
         received_thresholds.append(threshold)
-        return [("city", 0.8)]
+        return [("city", 0.8), ("nature", 0.4)]
 
     monkeypatch.setattr(tagging, "tag_file", fake_tag_file)
 
     hashing.tag_wallpapers()
 
-    assert received_thresholds == [hashing.Config.tagging_threshold]
+    assert received_thresholds == [None]
     assert hashing.get_tagged_filenames() == {img.as_posix()}
+
+
+def test_tag_wallpapers_skips_image_when_best_tag_below_threshold(
+    hash_db, temp_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    img = temp_dir / "img.png"
+    img.write_text("image data")
+    _insert_hash(hash_db, "u1", img.as_posix())
+
+    monkeypatch.setattr(
+        tagging,
+        "tag_file",
+        lambda filename, top_k=5, threshold=None: [
+            ("city", 0.59),
+            ("nature", 0.2),
+        ],
+    )
+
+    hashing.tag_wallpapers()
+
+    assert hashing.get_tagged_filenames() == set()
 
 
 def test_cleanup_hashes_removes_stale_entries(hash_db, temp_dir: Path):
@@ -393,3 +443,56 @@ def test_wpsearch_respects_limit(hash_db):
         line for line in result.output.splitlines() if line.startswith("  /tmp/")
     ]
     assert len(matches) == 1
+
+
+def test_wphash_tag_mode_passes_top_k(
+    hash_db, temp_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    img = temp_dir / "img.png"
+    img.write_text("image data")
+    _insert_hash(hash_db, "u1", img.as_posix())
+
+    received_top_k: list[int] = []
+
+    def fake_tag_file(filename, top_k=5, threshold=None):
+        received_top_k.append(top_k)
+        return [("city", 0.8)]
+
+    monkeypatch.setattr(tagging, "tag_file", fake_tag_file)
+
+    result = CliRunner().invoke(wphash, ["-m", "tag", "--top-k", "3", str(temp_dir)])
+
+    assert result.exit_code == 0
+    assert received_top_k == [3]
+
+
+def test_wphash_rejects_top_k_below_one(hash_db, temp_dir: Path):
+    img = temp_dir / "img.png"
+    img.write_text("image data")
+    _insert_hash(hash_db, "u1", img.as_posix())
+
+    result = CliRunner().invoke(wphash, ["-m", "tag", "--top-k", "0", str(temp_dir)])
+
+    assert result.exit_code == 2
+    assert "--top-k" in result.output
+
+
+def test_wphash_tag_mode_default_top_k(
+    hash_db, temp_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    img = temp_dir / "img.png"
+    img.write_text("image data")
+    _insert_hash(hash_db, "u1", img.as_posix())
+
+    received_top_k: list[int] = []
+
+    def fake_tag_file(filename, top_k=5, threshold=None):
+        received_top_k.append(top_k)
+        return [("city", 0.8)]
+
+    monkeypatch.setattr(tagging, "tag_file", fake_tag_file)
+
+    result = CliRunner().invoke(wphash, ["-m", "tag", str(temp_dir)])
+
+    assert result.exit_code == 0
+    assert received_top_k == [5]
