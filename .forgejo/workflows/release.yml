@@ -1,0 +1,46 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  UV_VERSION: "0.9.26"
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv ${{ env.UV_VERSION }}
+        run: |
+          curl -LsSf https://astral.sh/uv/${{ env.UV_VERSION }}/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Cache uv
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.local/share/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-
+      - name: Install dependencies (cpu extra)
+        run: uv sync --extra cpu --frozen
+      - name: Run tests
+        env:
+          WPSRT_DEVICE: cpu
+        run: uv run --extra cpu pytest -x
+      - name: Build distributions
+        run: uv build
+      - name: Create release and upload artifacts
+        uses: actions/forgejo-release@v2
+        with:
+          direction: upload
+          token: ${{ secrets.RELEASE_TOKEN }}
+          tag: ${{ github.ref_name }}
+          files: dist/*
+          release-notes: |
+            Release ${{ github.ref_name }} of wpsrt.
+
+            Assets: sdist and wheel built with `uv build`.
