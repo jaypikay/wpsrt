@@ -135,6 +135,11 @@ dmypy.json
 # pytype static type analyzer
 .pytype/
 
+# Local test image collections
+/TESTA/
+/TESTB/
+/inventory/
+
 # Cython debug symbols
 cython_debug/
 /.schemas/findings-template-schema.json
