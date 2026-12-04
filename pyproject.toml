@@ -12,6 +12,7 @@ dependencies = [
     "torch",
     "sentence-transformers>=5.3.0",
     "xdg-base-dirs>=6.0.2",
+    "clickusagemd[rocm]",
 ]
 
 [project.optional-dependencies]
@@ -53,7 +54,6 @@ package = true
 build-constraint-dependencies = ["setuptools>=70"]
 
 [tool.uv.sources]
-clickusagemd = { git = "http://github.com/jaypikay/clickusagemd.git", rev = "1.0.1" }
 tensorflow-rocm = { index = "rocm72" }
 torch = [
     { index = "rocm72", extra = "rocm" },
@@ -66,6 +66,7 @@ triton = [
     { index = "cuda130", extra = "cuda", marker = "extra == 'cuda'" },
 ]
 triton-kernels = [{ index = "rocm72", extra = "rocm" }]
+clickusagemd = { git = "http://github.com/jaypikay/clickusagemd.git" }
 
 [[tool.uv.index]]
 name = "rocm72"

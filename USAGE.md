@@ -2,7 +2,7 @@
 
 # wpsort
 ```
-Usage: wpsrt  [OPTIONS] [SOURCE] [TARGET]
+Usage: wpsrt [OPTIONS] [SOURCE] [TARGET]
 
   Sorts wallpapers from a source directory to a target directory.
 
@@ -31,7 +31,7 @@ Options:
 
 # wphash
 ```
-Usage: wpsrt  [OPTIONS] [TARGET]
+Usage: wpsrt [OPTIONS] [TARGET]
 
   Hash, compare and clean image hashes.
 
@@ -68,7 +68,7 @@ Options:
 
 # wpsearch
 ```
-Usage: wpsrt  [OPTIONS] [FILTERS]...
+Usage: wpsrt [OPTIONS] [FILTERS]...
 
   Search hashed wallpapers by vision-model tags.
 
@@ -96,7 +96,7 @@ Options:
 
 # wpconvert
 ```
-Usage: wpsrt  [OPTIONS] [SOURCE]
+Usage: wpsrt [OPTIONS] [SOURCE]
 
   Convert images with specific extension to PNG.
 
@@ -110,7 +110,7 @@ Options:
 
 # nsfw-inspect
 ```
-Usage: wpsrt  [OPTIONS] [TARGET]
+Usage: wpsrt [OPTIONS] [TARGET]
 
   Inspects wallpapers using NudeDetector and prints classifications.
 

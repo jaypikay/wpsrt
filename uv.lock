@@ -293,7 +293,7 @@ wheels = [
 [[package]]
 name = "clickusagemd"
 version = "0.10.2"
-source = { git = "http://github.com/jaypikay/clickusagemd.git?rev=1.0.1#6de2c4af0bcdeed1bd336994e133bd472b39123f" }
+source = { git = "http://github.com/jaypikay/clickusagemd.git#fc33cbdcefa098d77fdc6881a6f47c5a8d7886f3" }
 dependencies = [
     { name = "click" },
     { name = "gitpython" },
@@ -2673,6 +2673,7 @@ version = "2.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
+    { name = "clickusagemd" },
     { name = "imagehash" },
     { name = "nudenet" },
     { name = "pillow" },
@@ -2714,6 +2715,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.1.8,<9" },
+    { name = "clickusagemd", extras = ["rocm"], git = "http://github.com/jaypikay/clickusagemd.git" },
     { name = "imagehash", specifier = ">=4.3.2" },
     { name = "nudenet", specifier = ">=3.4.2" },
     { name = "pillow", specifier = ">=11.0.0,<12" },
@@ -2733,7 +2735,7 @@ provides-extras = ["cpu", "cuda", "metal", "rocm"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "clickusagemd", git = "http://github.com/jaypikay/clickusagemd.git?rev=1.0.1" },
+    { name = "clickusagemd", git = "http://github.com/jaypikay/clickusagemd.git" },
     { name = "jupyter", specifier = ">=1.1.1" },
     { name = "pre-commit", specifier = ">=4.2.0" },
     { name = "pytest", specifier = ">=9.1.1" },
