@@ -116,21 +116,26 @@ def classify_scores(cos_scores: Any) -> tuple[str, str, float]:
     return CLASSES[class_idx], label_name, float(class_probs[class_idx].item())
 
 
-def score_file(filename: Path) -> float:
-    """Processes an image file with CLIP and returns the confidence score."""
+def _scores_for(rgb_image: Image.Image) -> Any:
+    """Returns cosine similarities of an image against every rating label."""
     from sentence_transformers import util
 
     model, embeddings = _get_model_and_embeddings()
+    with torch.inference_mode():
+        img = model.encode(
+            [rgb_image],
+            convert_to_tensor=True,
+            normalize_embeddings=True,
+            device=str(get_torch_device()),
+        )
+        return util.cos_sim(img, embeddings)
+
+
+def score_file(filename: Path) -> float:
+    """Processes an image file with CLIP and returns the confidence score."""
     try:
         with Image.open(filename) as image:
-            rgb_image = image.convert("RGB")
-            img = model.encode(
-                [rgb_image],
-                convert_to_tensor=True,
-                normalize_embeddings=True,
-                device=str(get_torch_device()),
-            )
-            cos_scores = util.cos_sim(img, embeddings)
+            cos_scores = _scores_for(image.convert("RGB"))
             _, _, confidence = classify_scores(cos_scores)
             return confidence
     except (UnidentifiedImageError, OSError):
@@ -158,16 +163,7 @@ def process_file(filename: Path) -> Path:
         logger.warning("Skipping unsupported file: %s", filename)
         raise SkipUnsupportedImage from None
 
-    from sentence_transformers import util
-
-    model, embeddings = _get_model_and_embeddings()
-    img = model.encode(
-        [rgb_image],
-        convert_to_tensor=True,
-        normalize_embeddings=True,
-        device=str(get_torch_device()),
-    )
-    cos_scores = util.cos_sim(img, embeddings)
+    cos_scores = _scores_for(rgb_image)
     classification, label_name, confidence = classify_scores(cos_scores)
 
     # TODO: raise SkipCLipSortingThreshold if confidence < threshold (configurable)

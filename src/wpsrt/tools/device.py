@@ -20,6 +20,7 @@ _TORCH_DEVICE_ENV = "WPSRT_DEVICE"
 _ONNX_PROVIDERS_ENV = "WPSRT_ONNX_PROVIDERS"
 
 _ONNX_PREFERRED_ORDER = (
+    "MIGraphXExecutionProvider",
     "ROCMExecutionProvider",
     "CUDAExecutionProvider",
     "CPUExecutionProvider",
@@ -126,8 +127,8 @@ def _onnx_providers_override() -> list[str]:
 def onnx_providers() -> list[str]:
     """Returns onnxruntime execution providers, preferring GPU with CPU fallback.
 
-    The GPU execution provider (``ROCMExecutionProvider`` for AMD ROCm
-    builds of onnxruntime) is preferred over the CPU provider when the
+    The GPU execution provider (``MIGraphXExecutionProvider`` or
+    ``ROCMExecutionProvider`` for AMD ROCm builds of onnxruntime) is preferred over the CPU provider when the
     installed binary supports it. At least the CPU provider is always
     returned so inference never fails on GPU-less machines.
 
