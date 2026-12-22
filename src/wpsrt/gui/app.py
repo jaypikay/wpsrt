@@ -247,6 +247,8 @@ def _draw_details(state: _State) -> None:
 def _draw_sidebar(state: _State) -> None:
     if imgui.button("Reload"):
         state.items = load_items()
+        if state.thumbs is not None:
+            state.thumbs.scan([item.path for item in state.items])
         state.selected = None
         state.invalidate()
 
@@ -748,10 +750,30 @@ def _draw_viewer(state: _State) -> None:
     imgui.image(imgui.ImTextureRef(texture.texture_id), _vec(width, height))
 
 
+def _cache_status(cached: int, total: int) -> str:
+    """Builds ``Previews 5/20 (25%)``; empty when there is nothing to cache."""
+    if total == 0:
+        return ""
+    return f"Previews {cached}/{total} ({cached * 100 // total}%)"
+
+
 def _draw_status_bar(state: _State) -> None:
+    """Details on the left, preview caching progress right-aligned."""
     imgui.separator()
     _ensure_selection(state)
-    imgui.text(_status_line(state))
+    left = _status_line(state)
+    imgui.text(left)
+
+    cached = state.thumbs.cached_count if state.thumbs else 0
+    right = _cache_status(min(cached, len(state.items)), len(state.items))
+    if not right:
+        return
+
+    padding = imgui.get_style().window_padding.x
+    left_end = imgui.calc_text_size(left).x + padding * 2
+    right_start = imgui.get_window_width() - imgui.calc_text_size(right).x - padding
+    imgui.same_line(max(left_end, right_start))
+    imgui.text_disabled(right)
 
 
 def _draw(state: _State) -> None:
@@ -826,6 +848,7 @@ def main(clean: bool, purge: bool) -> None:
     def _init() -> None:
         # GL context exists only once the window is up.
         state.thumbs = ThumbnailCache(use_disk_cache=True)
+        state.thumbs.scan([item.path for item in state.items])
         state.full = ThumbnailCache(FULL_SIZE, MAX_FULL_TEXTURES)
 
     def _shutdown() -> None:

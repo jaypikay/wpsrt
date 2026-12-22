@@ -126,3 +126,63 @@ def test_wpgui_clean_and_purge_exit_without_starting_gui(
     assert "1" in clean.output
     assert purge.exit_code == 0
     assert list(cache.iterdir()) == []
+
+
+def _wait_for(condition, timeout: float = 5.0) -> bool:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_is_fresh_tracks_cache_state(cache: Path, temp_dir: Path):
+    source = _image(temp_dir / "a.png")
+    assert not thumbcache.is_fresh(source, SIZE)
+
+    thumbcache.load_thumbnail(source, SIZE)
+    assert thumbcache.is_fresh(source, SIZE)
+
+    future = thumbcache.cache_path(source, SIZE).stat().st_mtime + 10
+    os.utime(source, (future, future))
+    assert not thumbcache.is_fresh(source, SIZE)
+    assert not thumbcache.is_fresh(temp_dir / "missing.png", SIZE)
+
+
+def test_thumbnail_cache_counts_existing_previews_after_scan(
+    cache: Path, temp_dir: Path
+):
+    from wpsrt.gui.thumbnails import ThumbnailCache
+
+    done = _image(temp_dir / "done.png")
+    todo = _image(temp_dir / "todo.png")
+    thumbcache.load_thumbnail(done, SIZE)
+    thumbs = ThumbnailCache(SIZE, use_disk_cache=True)
+
+    thumbs.scan([done, todo])
+
+    assert _wait_for(lambda: thumbs.cached_count == 1)
+    thumbs.close()
+
+
+def test_thumbnail_cache_counts_newly_cached_preview(cache: Path, temp_dir: Path):
+    from wpsrt.gui.thumbnails import ThumbnailCache
+
+    source = _image(temp_dir / "a.png")
+    thumbs = ThumbnailCache(SIZE, use_disk_cache=True)
+
+    thumbs.get(source)
+
+    assert _wait_for(lambda: thumbs.cached_count == 1)
+    assert thumbcache.is_fresh(source, SIZE)
+    thumbs.close()
+
+
+def test_cache_status_text_shows_count_and_percent():
+    from wpsrt.gui import app
+
+    assert app._cache_status(5, 20) == "Previews 5/20 (25%)"
+    assert app._cache_status(0, 0) == ""

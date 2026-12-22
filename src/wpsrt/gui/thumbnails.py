@@ -19,7 +19,7 @@ import numpy as np
 from imgui_bundle import immvision
 from PIL import Image
 
-from wpsrt.tools.thumbcache import load_thumbnail
+from wpsrt.tools.thumbcache import is_fresh, load_thumbnail
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,7 @@ class ThumbnailCache:
         self._pending: set[Path] = set()
         self._textures: OrderedDict[Path, immvision.GlTexture] = OrderedDict()
         self._failed: set[Path] = set()
+        self._cached: set[Path] = set()
 
     def get(self, path: Path) -> immvision.GlTexture | None:
         """Returns the texture for ``path``, requesting a load if missing."""
@@ -87,15 +88,30 @@ class ThumbnailCache:
         while len(self._textures) > self._max_textures:
             self._textures.popitem(last=False)
 
+    @property
+    def cached_count(self) -> int:
+        """Number of known images with a fresh preview on disk."""
+        return len(self._cached)
+
+    def scan(self, paths: list[Path]) -> None:
+        """Counts previews already on disk, in the background."""
+        if self._use_disk_cache:
+            self._pool.submit(self._scan, list(paths))
+
     def close(self) -> None:
         """Stops the workers without waiting for queued decodes."""
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _scan(self, paths: list[Path]) -> None:
+        """Worker: marks every path that already has a fresh preview."""
+        self._cached.update(path for path in paths if is_fresh(path, self._max_side))
 
     def _decode(self, path: Path) -> None:
         """Worker: decodes ``path`` into an RGBA array, ``None`` on failure."""
         try:
             if self._use_disk_cache:
                 pixels = np.asarray(load_thumbnail(path, self._max_side))
+                self._cached.add(path)
             else:
                 with Image.open(path) as image:
                     image.draft("RGB", (self._max_side, self._max_side))

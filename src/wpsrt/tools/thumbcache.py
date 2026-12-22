@@ -46,6 +46,15 @@ def _read_fresh(cached: Path, source_mtime_ns: int) -> Image.Image | None:
         return None
 
 
+def is_fresh(source: Path, max_side: int) -> bool:
+    """Reports whether an up-to-date preview of ``source`` is cached."""
+    try:
+        cached_mtime = cache_path(source, max_side).stat().st_mtime_ns
+        return cached_mtime >= source.stat().st_mtime_ns
+    except OSError:
+        return False
+
+
 def _store(cached: Path, thumb: Image.Image) -> None:
     """Writes a preview atomically so readers never see a partial file."""
     temp = cached.with_name(f"{cached.name}.{uuid4().hex}{TEMP_SUFFIX}")
