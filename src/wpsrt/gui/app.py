@@ -551,13 +551,18 @@ def _handle_viewer_keys(state: _State) -> None:
         _handle_tag_keys(state)
 
 
+def _typed_chars() -> str:
+    """Characters typed this frame, independent of keyboard layout."""
+    return "".join(chr(char) for char in imgui.get_io().input_queue_characters)
+
+
 def _handle_zoom_chars(state: _State) -> None:
     """``+`` / ``-`` resize the gallery cells.
 
     Reads typed characters rather than keys, so it works on any keyboard
     layout: ``+`` is Shift+= on US but its own key on German layouts.
     """
-    typed = "".join(chr(char) for char in imgui.get_io().input_queue_characters)
+    typed = _typed_chars()
     step = typed.count("+") + typed.count("=") - typed.count("-")
     if step == 0:
         return
@@ -626,7 +631,7 @@ def _handle_keys(state: _State) -> None:
 
     if imgui.is_key_pressed(imgui.Key.enter, False) and state.selected is not None:
         state.viewing = True
-    if imgui.is_key_pressed(imgui.Key.slash, False):
+    if "/" in _typed_chars():
         state.focus_search = True
     if imgui.is_key_pressed(imgui.Key.x, False):
         state.required_tags.clear()
@@ -779,9 +784,10 @@ def _draw_add_tags(state: _State, item: GalleryItem) -> None:
 
 
 def _draw_remove_tags(state: _State, item: GalleryItem) -> None:
-    """Lists the image's tags.
+    """Lists the image's tags, filtered by an optional search.
 
     Up/Down or j/k move the highlight, Enter or a click removes that tag.
+    ``/`` focuses the search; while typing, j/k are text and Esc clears it.
     """
     if not item.tags:
         imgui.text_disabled("No tags")
@@ -789,22 +795,54 @@ def _draw_remove_tags(state: _State, item: GalleryItem) -> None:
             _close_dialog(state)
         return
 
-    imgui.text_disabled("j/k or arrows: move  Enter: remove  Esc: close")
-    delta = _cursor_delta(
-        (imgui.Key.down_arrow, imgui.Key.j), (imgui.Key.up_arrow, imgui.Key.k)
+    if state.dialog_refocus:
+        imgui.set_keyboard_focus_here()
+        state.dialog_refocus = False
+    imgui.set_next_item_width(-1)
+    previous = state.dialog_search
+    _, state.dialog_search = imgui.input_text_with_hint(
+        f"##untagsearch{state.dialog_generation}",
+        "/ search  j/k move  Enter remove",
+        state.dialog_search,
     )
-    _move_cursor(state, delta, len(item.tags))
-    state.dialog_cursor = _step_cursor(state.dialog_cursor, 0, len(item.tags))
+    typing = imgui.is_item_active()
+    if state.dialog_search != previous:
+        state.dialog_cursor = 0
+    if not typing and "/" in _typed_chars():
+        # Focus next frame, so the "/" itself is not typed into the field.
+        state.dialog_refocus = True
+
+    needle = state.dialog_search.strip().lower()
+    shown = [(tag, conf) for tag, conf in item.tags if needle in tag.lower()]
+    down = (imgui.Key.down_arrow,) if typing else (imgui.Key.down_arrow, imgui.Key.j)
+    up = (imgui.Key.up_arrow,) if typing else (imgui.Key.up_arrow, imgui.Key.k)
+    _move_cursor(state, _cursor_delta(down, up), len(shown))
+    state.dialog_cursor = _step_cursor(state.dialog_cursor, 0, len(shown))
 
     def pick(index: int) -> None:
-        _update_item(state, item, remove_tag(item, item.tags[index][0]))
+        _update_item(state, item, remove_tag(item, shown[index][0]))
 
-    labels = [f"{tag}  {confidence:.2f}" for tag, confidence in item.tags]
+    labels = [f"{tag}  {confidence:.2f}" for tag, confidence in shown]
     if imgui.begin_child("##assigned"):
         _draw_choices(state, labels, pick)
     imgui.end_child()
-    if imgui.is_key_pressed(imgui.Key.enter, False):
+    if shown and imgui.is_key_pressed(imgui.Key.enter, False):
         pick(state.dialog_cursor)
+
+
+def _escape_dialog(state: _State) -> None:
+    """Esc clears an active untag search first, otherwise closes the dialog."""
+    searching = state.dialog is Dialog.REMOVE_TAG and (
+        state.dialog_search or imgui.get_io().want_text_input
+    )
+    if not searching:
+        _close_dialog(state)
+        return
+
+    state.dialog_search = ""
+    state.dialog_cursor = 0
+    # A new widget id drops keyboard focus.
+    state.dialog_generation += 1
 
 
 def _draw_dialog(state: _State) -> None:
@@ -836,7 +874,7 @@ def _draw_dialog(state: _State) -> None:
     imgui.text_wrapped(item.path.name)
     imgui.separator()
     if imgui.is_key_pressed(imgui.Key.escape, False):
-        _close_dialog(state)
+        _escape_dialog(state)
     elif state.dialog is Dialog.ADD_TAG:
         _draw_add_tags(state, item)
     else:

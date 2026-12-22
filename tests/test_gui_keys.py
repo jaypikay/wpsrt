@@ -489,3 +489,64 @@ def test_remove_dialog_enter_closes_when_no_tags(gui: Harness):
     _tap(gui, imgui.Key.enter)
 
     assert gui.state.dialog is app.Dialog.NONE
+
+
+def _type_in_dialog(gui: Harness, text: str) -> None:
+    gui.io.add_input_characters_utf8(text)
+    _draw_dialog_frames(gui, 3)
+
+
+def test_remove_dialog_slash_focuses_search_and_filters(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch
+):
+    from wpsrt.tools import hashing
+
+    removed: list = []
+    monkeypatch.setattr(
+        hashing, "remove_image_tag", lambda path, tag: removed.append(tag)
+    )
+    _tagged(gui, 0, "cat", "dog", "dolphin")
+    gui.press(imgui.Key.u)
+    _draw_dialog_frames(gui, 2)
+
+    _type_in_dialog(gui, "/")
+    assert gui.state.dialog_search == ""
+
+    _type_in_dialog(gui, "dol")
+    assert gui.state.dialog_search == "dol"
+    _tap(gui, imgui.Key.enter)
+
+    assert removed == ["dolphin"]
+
+
+def test_remove_dialog_jk_are_typed_while_searching(gui: Harness):
+    _tagged(gui, 0, "jack", "kate")
+    gui.press(imgui.Key.u)
+    _draw_dialog_frames(gui, 2)
+    _type_in_dialog(gui, "/")
+
+    _type_in_dialog(gui, "jk")
+
+    assert gui.state.dialog_search == "jk"
+
+
+def test_remove_dialog_escape_clears_search_before_closing(gui: Harness):
+    _tagged(gui, 0, "cat", "dog")
+    gui.press(imgui.Key.u)
+    _draw_dialog_frames(gui, 2)
+    _type_in_dialog(gui, "/")
+    _type_in_dialog(gui, "do")
+
+    _tap(gui, imgui.Key.escape)
+    assert gui.state.dialog is app.Dialog.REMOVE_TAG
+    assert gui.state.dialog_search == ""
+    assert not gui.io.want_text_input
+
+    _tap(gui, imgui.Key.escape)
+    assert gui.state.dialog is app.Dialog.NONE
+
+
+def test_slash_character_focuses_gallery_search_on_any_layout(gui: Harness):
+    _type(gui, "/")
+
+    assert gui.state.focus_search
