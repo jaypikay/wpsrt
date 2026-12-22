@@ -19,7 +19,7 @@ from wpsrt.tools.device import get_torch_device
 
 logger = logging.getLogger(__name__)
 
-TAG_LABELS: list[str] = list(UNIQUE_TAG_SET)
+TAG_LABELS: list[str] = sorted(UNIQUE_TAG_SET)
 """Candidate tags assigned to hashed images by the CLIP vision model."""
 
 PROMPT_TEMPLATES: tuple[str, ...] = (
@@ -33,7 +33,73 @@ PROMPT_TEMPLATES: tuple[str, ...] = (
 
 DEFAULT_TOP_K = 5
 
+CROP_POSITIONS: tuple[float, ...] = (0.0, 0.5, 1.0)
+"""Relative offsets of square crops along an image's long axis."""
+
+Z_MIDPOINT = 2.0
+"""Standard deviations above the image's mean tag similarity scoring 0.5."""
+
+Z_SHARPNESS = 2.0
+"""Steepness of the confidence curve around ``Z_MIDPOINT``."""
+
+MIN_TAG_CONFIDENCE = 0.5
+"""Tags scoring below this are never returned."""
+
+EPSILON = 1e-6
+
+
+def _confidences(cos_scores: Any) -> Any:
+    """Scores each tag independently of the others.
+
+    A softmax splits probability among synonyms ("bikini", "swimsuit"), so
+    no tag looks confident and an image gets one tag at best. Instead each
+    similarity is standardized against the image's own tag distribution and
+    squashed with a sigmoid, so several tags can score high together:
+
+        cos 0.29 (mean 0.23, std 0.02) -> z = 3.0 -> confidence 0.88
+        cos 0.25 (mean 0.23, std 0.02) -> z = 1.0 -> confidence 0.12
+
+    Args:
+        cos_scores: Best cosine similarity per tag, shape ``(len(TAG_LABELS),)``.
+
+    Returns:
+        Independent confidences in ``0.0`` to ``1.0``, same shape.
+    """
+    z_scores = (cos_scores - cos_scores.mean()) / (cos_scores.std() + EPSILON)
+    return torch.sigmoid(Z_SHARPNESS * (z_scores - Z_MIDPOINT))
+
+
 _embeddings: Any = None
+
+
+def _views(image: Image.Image) -> list[Image.Image]:
+    """Splits an image into square views so CLIP sees the whole frame.
+
+    CLIP center-crops to a square, so a 16:9 wallpaper loses its left and
+    right thirds. Returns the squashed full frame plus start, middle and
+    end squares along the long axis:
+
+        +-----+-----------+-----+
+        |  A  |     B     |  C  |   views: full (squashed), A, B, C
+        +-----+-----------+-----+
+
+    Args:
+        image: RGB image to split.
+
+    Returns:
+        A single-item list for square images, otherwise four views.
+    """
+    width, height = image.size
+    side = min(width, height)
+    if width == height:
+        return [image]
+
+    views = [image.resize((side, side))]
+    for fraction in CROP_POSITIONS:
+        left = round((width - side) * fraction) if width > height else 0
+        top = round((height - side) * fraction) if height > width else 0
+        views.append(image.crop((left, top, left + side, top + side)))
+    return views
 
 
 def _get_tag_embeddings() -> Any:
@@ -54,8 +120,8 @@ def tag_file(
     """Classifies an image with the CLIP vision model into ranked tags.
 
     The image is embedded with CLIP and compared against every candidate tag
-    embedding; cosine similarities are turned into probabilities via the shared
-    CLIP logit scale.
+    embedding; each tag is scored independently (see ``_confidences``), so
+    several tags can be confident at once.
 
     Args:
         filename: Path of the image to tag.
@@ -80,16 +146,22 @@ def tag_file(
 
     model = clip.load_model()
     embeddings = _get_tag_embeddings()
-    img = model.encode(
-        [rgb_image],
-        convert_to_tensor=True,
-        normalize_embeddings=True,
-        device=str(get_torch_device()),
-    )
-    cos_scores = util.cos_sim(img, embeddings)[0]
-    probs = torch.softmax(cos_scores * clip.LOGIT_SCALE, dim=-1)
-    top_indices = probs.argsort(descending=True)[:top_k]
-    tags = [(TAG_LABELS[int(index)], float(probs[index])) for index in top_indices]
+    with torch.inference_mode():
+        img = model.encode(
+            _views(rgb_image),
+            convert_to_tensor=True,
+            normalize_embeddings=True,
+            device=str(get_torch_device()),
+        )
+        # Max over views: a tag visible in any region counts.
+        cos_scores = util.cos_sim(img, embeddings).max(dim=0).values
+    scores = _confidences(cos_scores)
+    top_indices = scores.argsort(descending=True)[:top_k]
+    tags = [
+        (TAG_LABELS[int(index)], float(scores[index]))
+        for index in top_indices
+        if float(scores[index]) >= MIN_TAG_CONFIDENCE
+    ]
     if threshold is not None:
         tags = [
             (tag, confidence) for tag, confidence in tags if confidence >= threshold
