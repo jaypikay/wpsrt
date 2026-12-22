@@ -14,6 +14,7 @@ Layout:
 
 from __future__ import annotations
 
+import enum
 import logging
 import math
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import click
-from imgui_bundle import imgui, immapp, immvision
+from imgui_bundle import hello_imgui, imgui, immapp, immvision
 from xdg_base_dirs import xdg_config_home
 
 from wpsrt.gui.keys import NAMEABLE_KEYS, key_name
@@ -30,10 +31,12 @@ from wpsrt.gui.thumbnails import FULL_SIZE, MAX_FULL_TEXTURES, ThumbnailCache
 from wpsrt.tools.gallery import (
     GalleryItem,
     Rating,
+    add_tag,
     filter_items,
     format_size,
     image_info,
     load_items,
+    remove_tag,
     tag_counts,
 )
 from wpsrt.tools.keyhandler import HandlerResult, handler_path, run_handler
@@ -57,8 +60,9 @@ SELECTED_THICKNESS = 3.0
 HELP_TEXT = (
     "hjkl move  gg/G first/last  0/$ row  ^d/^u page\n"
     "H/L tab  / search  x clear filters\n"
-    "m mark  M invert  u unmark  ^x <key> key-handler\n"
-    "Enter view  Esc/Enter close  Space/Backspace next/prev"
+    "m mark  M invert  ^x <key> key-handler\n"
+    "Enter view  Esc/Enter close  Space/Backspace next/prev\n"
+    "t add tag  u remove tag  U unmark  q quit"
 )
 MARK_COLOR = imgui.IM_COL32(255, 160, 40, 255)
 MARK_SIZE = 14.0
@@ -70,6 +74,8 @@ CANCEL_KEYS: tuple[imgui.Key, ...] = (
     imgui.Key.backspace,
 )
 """Keys that leave ``Ctrl-x`` mode without calling the handler."""
+DIALOG_SIZE = (360.0, 420.0)
+MAX_DIALOG_TAGS = 200
 CLOSE_VIEWER_KEYS = (imgui.Key.escape, imgui.Key.enter)
 PREFIX_STATUS = "C-x ... (Esc cancels)"
 
@@ -89,6 +95,15 @@ KEY_MOTIONS: dict[imgui.Key, Motion] = {
 }
 
 
+class Dialog(enum.Enum):
+    NONE = enum.auto()
+    ADD_TAG = enum.auto()
+    REMOVE_TAG = enum.auto()
+
+
+DIALOG_TITLES = {Dialog.ADD_TAG: "Add tag", Dialog.REMOVE_TAG: "Remove tag"}
+
+
 @dataclass
 class _State:
     """Mutable GUI state."""
@@ -102,6 +117,10 @@ class _State:
     thumbs: ThumbnailCache | None = None
     full: ThumbnailCache | None = None
     viewing: bool = False
+    dialog: Dialog = Dialog.NONE
+    dialog_opening: bool = False
+    dialog_search: str = ""
+    quit_requested: bool = False
     columns: int = 1
     page_rows: int = 1
     scroll_to_selected: bool = False
@@ -452,9 +471,26 @@ def _shifted_key(state: _State, key: imgui.Key) -> bool:
         _move(state, Motion.ROW_END)
     elif key is imgui.Key.m:
         _invert_marks(state)
+    elif key is imgui.Key.u:
+        state.marks.clear()
     else:
         return False
     return True
+
+
+def _open_dialog(state: _State, dialog: Dialog) -> None:
+    if state.selected is None:
+        return
+    state.dialog = dialog
+    state.dialog_opening = True
+
+
+def _handle_tag_keys(state: _State) -> None:
+    """``t`` adds and ``u`` removes tags of the selected image."""
+    if imgui.is_key_pressed(imgui.Key.t, False):
+        _open_dialog(state, Dialog.ADD_TAG)
+    elif imgui.is_key_pressed(imgui.Key.u, False):
+        _open_dialog(state, Dialog.REMOVE_TAG)
 
 
 def _handle_viewer_keys(state: _State) -> None:
@@ -466,6 +502,8 @@ def _handle_viewer_keys(state: _State) -> None:
         _move(state, Motion.RIGHT)
     elif imgui.is_key_pressed(imgui.Key.backspace):
         _move(state, Motion.LEFT)
+    else:
+        _handle_tag_keys(state)
 
 
 def _handle_keys(state: _State) -> None:
@@ -474,6 +512,9 @@ def _handle_keys(state: _State) -> None:
     if io.want_text_input:
         # Typing must never leave a half-entered Ctrl-x armed.
         _cancel_prefix(state)
+        return
+
+    if state.dialog is not Dialog.NONE:
         return
 
     if state.prefix_pending:
@@ -495,7 +536,14 @@ def _handle_keys(state: _State) -> None:
         return
 
     if io.key_shift:
-        for key in (imgui.Key.g, imgui.Key.h, imgui.Key.l, imgui.Key._4, imgui.Key.m):
+        for key in (
+            imgui.Key.g,
+            imgui.Key.h,
+            imgui.Key.l,
+            imgui.Key._4,
+            imgui.Key.m,
+            imgui.Key.u,
+        ):
             if imgui.is_key_pressed(key):
                 state.pending_g = False
                 _shifted_key(state, key)
@@ -521,8 +569,9 @@ def _handle_keys(state: _State) -> None:
         state.required_tags.clear()
     if imgui.is_key_pressed(imgui.Key.m, False):
         _toggle_mark(state)
-    if imgui.is_key_pressed(imgui.Key.u, False):
-        state.marks.clear()
+    _handle_tag_keys(state)
+    if imgui.is_key_pressed(imgui.Key.q, False):
+        state.quit_requested = True
 
 
 def _status_line(state: _State) -> str:
@@ -555,6 +604,101 @@ def _ensure_selection(state: _State) -> None:
 
     state.selected = items[0] if items else None
     state.scroll_to_selected = True
+
+
+def _update_item(state: _State, old: GalleryItem, new: GalleryItem) -> None:
+    """Swaps an edited item into the gallery, keeping it selected."""
+    state.items = [new if item is old else item for item in state.items]
+    state.selected = new
+    state.invalidate()
+
+
+def _close_dialog(state: _State) -> None:
+    imgui.close_current_popup()
+    state.dialog = Dialog.NONE
+
+
+def _draw_add_tags(state: _State, item: GalleryItem) -> None:
+    """Lists existing tags the image lacks; click or Enter adds one."""
+    if imgui.is_window_appearing():
+        imgui.set_keyboard_focus_here()
+    imgui.set_next_item_width(-1)
+    entered, state.dialog_search = imgui.input_text_with_hint(
+        "##tagsearch",
+        "search tags (Enter: add first match)",
+        state.dialog_search,
+        imgui.InputTextFlags_.enter_returns_true.value,
+    )
+
+    needle = state.dialog_search.strip().lower()
+    have = {tag for tag, _ in item.tags}
+    candidates = [
+        tag
+        for tag, _ in tag_counts(state.items)
+        if tag not in have and needle in tag.lower()
+    ]
+    if entered:
+        if not needle or not candidates:
+            _close_dialog(state)
+            return
+        _update_item(state, item, add_tag(item, candidates[0]))
+        state.dialog_search = ""
+        return
+
+    if imgui.begin_child("##candidates"):
+        for tag in candidates[:MAX_DIALOG_TAGS]:
+            if imgui.selectable(tag, False)[0]:
+                _update_item(state, item, add_tag(item, tag))
+                break
+    imgui.end_child()
+
+
+def _draw_remove_tags(state: _State, item: GalleryItem) -> None:
+    """Lists the image's tags; click removes one."""
+    if not item.tags:
+        imgui.text_disabled("No tags")
+    for tag, confidence in item.tags:
+        if imgui.selectable(f"{tag}  {confidence:.2f}", False)[0]:
+            _update_item(state, item, remove_tag(item, tag))
+            break
+    if imgui.is_key_pressed(imgui.Key.enter, False):
+        _close_dialog(state)
+
+
+def _draw_dialog(state: _State) -> None:
+    """Draws the add/remove tag dialog for the selected image."""
+    item = state.selected
+    if state.dialog is Dialog.NONE:
+        return
+    if item is None:
+        state.dialog = Dialog.NONE
+        return
+
+    title = f"{DIALOG_TITLES[state.dialog]}###tagdialog"
+    if state.dialog_opening:
+        imgui.open_popup(title)
+        state.dialog_opening = False
+        state.dialog_search = ""
+
+    center = imgui.get_main_viewport().get_center()
+    appearing = imgui.Cond_.appearing.value
+    imgui.set_next_window_pos(center, appearing, _vec(0.5, 0.5))
+    imgui.set_next_window_size(_vec(*DIALOG_SIZE), appearing)
+    flags = imgui.WindowFlags_.no_saved_settings.value
+    opened, _ = imgui.begin_popup_modal(title, None, flags)
+    if not opened:
+        state.dialog = Dialog.NONE
+        return
+
+    imgui.text_wrapped(item.path.name)
+    imgui.separator()
+    if imgui.is_key_pressed(imgui.Key.escape, False):
+        _close_dialog(state)
+    elif state.dialog is Dialog.ADD_TAG:
+        _draw_add_tags(state, item)
+    else:
+        _draw_remove_tags(state, item)
+    imgui.end_popup()
 
 
 def _draw_viewer(state: _State) -> None:
@@ -597,6 +741,9 @@ def _draw_status_bar(state: _State) -> None:
 
 def _draw(state: _State) -> None:
     """Draws one frame: a full-viewport window with sidebar and tabbed grid."""
+    if state.quit_requested:
+        hello_imgui.get_runner_params().app_shall_exit = True
+
     for cache in (state.thumbs, state.full):
         if cache is not None:
             cache.poll()
@@ -628,6 +775,7 @@ def _draw(state: _State) -> None:
         imgui.end_child()
 
     _draw_status_bar(state)
+    _draw_dialog(state)
 
     imgui.end()
 
@@ -651,8 +799,6 @@ def main() -> None:
         if state.full is not None:
             state.full.close()
         state.runner.shutdown(wait=False)
-
-    from imgui_bundle import hello_imgui
 
     params = hello_imgui.RunnerParams()
     params.app_window_params.window_title = WINDOW_TITLE

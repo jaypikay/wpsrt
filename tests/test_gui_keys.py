@@ -159,3 +159,105 @@ def test_enter_closes_viewer(gui: Harness):
 
     assert not gui.state.viewing
     assert gui.state.selected.path.name == "1.jpg"
+
+
+def test_q_requests_quit_in_gallery(gui: Harness):
+    gui.press(imgui.Key.q)
+
+    assert gui.state.quit_requested
+
+
+def test_q_does_not_quit_in_viewer(gui: Harness):
+    gui.press(imgui.Key.enter)
+
+    gui.press(imgui.Key.q)
+
+    assert not gui.state.quit_requested
+
+
+def test_t_opens_add_tag_dialog(gui: Harness):
+    gui.press(imgui.Key.t)
+
+    assert gui.state.dialog is app.Dialog.ADD_TAG
+
+
+def test_u_opens_remove_tag_dialog(gui: Harness):
+    gui.press(imgui.Key.u)
+
+    assert gui.state.dialog is app.Dialog.REMOVE_TAG
+
+
+def test_dialog_blocks_navigation_and_quit(gui: Harness):
+    gui.press(imgui.Key.t)
+
+    gui.press(imgui.Key.j)
+    gui.press(imgui.Key.q)
+
+    assert gui.state.selected.path.name == "0.jpg"
+    assert not gui.state.quit_requested
+
+
+def test_shift_u_unmarks_all(gui: Harness):
+    gui.state.marks = {Path("/r/SFW/1.jpg")}
+
+    gui.frame((imgui.Key.mod_shift, True))
+    gui.press(imgui.Key.u)
+    gui.frame((imgui.Key.mod_shift, False))
+
+    assert not gui.state.marks
+    assert gui.state.dialog is app.Dialog.NONE
+
+
+def test_t_without_selection_does_nothing(gui: Harness):
+    gui.state.selected = None
+
+    gui.press(imgui.Key.t)
+
+    assert gui.state.dialog is app.Dialog.NONE
+
+
+def _draw_dialog_frames(gui: Harness, count: int = 3, *events: Event) -> None:
+    for index in range(count):
+        gui.frame(
+            *(events if index == 0 else ()),
+            draw=lambda: app._draw_dialog(gui.state),
+        )
+
+
+@pytest.mark.parametrize("key", [imgui.Key.t, imgui.Key.u])
+def test_dialogs_draw_and_escape_closes(gui: Harness, key: imgui.Key):
+    gui.state.items[0] = GalleryItem(
+        gui.state.items[0].path, Rating.SFW, (("sky", 0.9),)
+    )
+    gui.state.selected = gui.state.items[0]
+    gui.press(key)
+
+    _draw_dialog_frames(gui)
+    assert gui.state.dialog is not app.Dialog.NONE
+
+    _draw_dialog_frames(gui, 3, (imgui.Key.escape, True))
+    _draw_dialog_frames(gui, 2, (imgui.Key.escape, False))
+
+    assert gui.state.dialog is app.Dialog.NONE
+
+
+def test_add_dialog_enter_adds_first_matching_tag(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch
+):
+    from wpsrt.tools import hashing
+
+    stored: list = []
+    monkeypatch.setattr(
+        hashing, "store_image_tags", lambda path, tags: stored.append((path, tags))
+    )
+    items = gui.state.items
+    items[1] = GalleryItem(items[1].path, Rating.SFW, (("seascape", 0.9),))
+    gui.press(imgui.Key.t)
+    _draw_dialog_frames(gui, 2)
+
+    gui.io.add_input_characters_utf8("sea")
+    _draw_dialog_frames(gui, 2)
+    _draw_dialog_frames(gui, 2, (imgui.Key.enter, True))
+
+    assert stored == [(items[0].path, [("seascape", 1.0)])]
+    assert ("seascape", 1.0) in gui.state.selected.tags

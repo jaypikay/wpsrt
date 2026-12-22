@@ -82,3 +82,40 @@ def test_image_info_handles_missing_file(temp_dir: Path):
     info = gallery.image_info(temp_dir / "missing.jpg")
 
     assert info == gallery.ImageInfo(None, None)
+
+
+def test_add_tag_persists_and_returns_updated_item(monkeypatch: pytest.MonkeyPatch):
+    stored: list = []
+    monkeypatch.setattr(
+        hashing, "store_image_tags", lambda path, tags: stored.append((path, tags))
+    )
+    item = GalleryItem(Path("/r/SFW/a.jpg"), Rating.SFW, (("sky", 0.7),))
+
+    updated = gallery.add_tag(item, "sea")
+
+    assert stored == [(item.path, [("sea", gallery.MANUAL_CONFIDENCE)])]
+    assert updated.tags == (("sea", gallery.MANUAL_CONFIDENCE), ("sky", 0.7))
+
+
+def test_add_tag_replaces_existing_confidence(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(hashing, "store_image_tags", lambda path, tags: None)
+    item = GalleryItem(Path("/r/SFW/a.jpg"), Rating.SFW, (("sky", 0.7),))
+
+    updated = gallery.add_tag(item, "sky")
+
+    assert updated.tags == (("sky", gallery.MANUAL_CONFIDENCE),)
+
+
+def test_remove_tag_persists_and_returns_updated_item(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    removed: list = []
+    monkeypatch.setattr(
+        hashing, "remove_image_tag", lambda path, tag: removed.append((path, tag))
+    )
+    item = GalleryItem(Path("/r/SFW/a.jpg"), Rating.SFW, (("sky", 0.7), ("sea", 0.6)))
+
+    updated = gallery.remove_tag(item, "sky")
+
+    assert removed == [(item.path, "sky")]
+    assert updated.tags == (("sea", 0.6),)

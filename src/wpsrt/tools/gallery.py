@@ -8,7 +8,7 @@ from __future__ import annotations
 import enum
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -19,6 +19,7 @@ from wpsrt.tools import hashing
 BYTE_UNITS = ("B", "KB", "MB", "GB")
 BYTES_PER_UNIT = 1024
 INFO_CACHE_SIZE = 2048
+MANUAL_CONFIDENCE = 1.0
 
 
 class Rating(enum.Enum):
@@ -57,6 +58,19 @@ def load_items() -> list[GalleryItem]:
         GalleryItem(Path(name), rating_of(Path(name)), tuple(tags))
         for name, tags in sorted(hashing.fetch_image_tags().items())
     ]
+
+
+def add_tag(item: GalleryItem, tag: str) -> GalleryItem:
+    """Stores a manual tag (full confidence) and returns the updated item."""
+    hashing.store_image_tags(item.path, [(tag, MANUAL_CONFIDENCE)])
+    others = tuple(entry for entry in item.tags if entry[0] != tag)
+    return replace(item, tags=((tag, MANUAL_CONFIDENCE), *others))
+
+
+def remove_tag(item: GalleryItem, tag: str) -> GalleryItem:
+    """Unlinks a tag from the image and returns the updated item."""
+    hashing.remove_image_tag(item.path, tag)
+    return replace(item, tags=tuple(entry for entry in item.tags if entry[0] != tag))
 
 
 def filter_items(

@@ -239,6 +239,23 @@ def clear_image_tags(filename: Path) -> None:
     db_con.commit()
 
 
+def remove_image_tag(filename: Path, tag: str) -> None:
+    """Removes one tag from an image; the tag itself stays in the database.
+
+    Args:
+        filename: The image path as recorded in the hash database.
+        tag: Name of the tag to unlink.
+    """
+    db_con = init_hashdb()
+    db_con.execute(
+        """DELETE FROM image_tags
+           WHERE image_uuid = (SELECT uuid FROM hashes WHERE filename=?)
+             AND tag_id = (SELECT id FROM tags WHERE name=?)""",
+        (filename.as_posix(), tag),
+    )
+    db_con.commit()
+
+
 def get_tagged_filenames() -> set[str]:
     """Returns filenames in the hash database that already have at least one tag."""
     db_con = init_hashdb()

@@ -496,3 +496,23 @@ def test_wphash_tag_mode_default_top_k(
 
     assert result.exit_code == 0
     assert received_top_k == [5]
+
+
+def test_remove_image_tag_removes_only_that_link(hash_db):
+    _insert_hash(hash_db, "u1", "/tmp/img1.jpg")
+    hashing.store_image_tags(Path("/tmp/img1.jpg"), [("nature", 0.9), ("sky", 0.6)])
+
+    hashing.remove_image_tag(Path("/tmp/img1.jpg"), "sky")
+
+    rows = hash_db.execute(
+        """SELECT t.name FROM image_tags it JOIN tags t ON t.id = it.tag_id"""
+    ).fetchall()
+    assert rows == [("nature",)]
+    assert hash_db.execute("SELECT COUNT(*) FROM tags").fetchone()[0] == 2
+
+
+def test_remove_image_tag_ignores_unknown_image_or_tag(hash_db):
+    hashing.remove_image_tag(Path("/tmp/none.jpg"), "sky")
+
+    _insert_hash(hash_db, "u1", "/tmp/img1.jpg")
+    hashing.remove_image_tag(Path("/tmp/img1.jpg"), "sky")
