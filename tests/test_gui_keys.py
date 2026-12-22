@@ -46,6 +46,7 @@ class Harness:
 def gui() -> Iterator[Harness]:
     context = imgui.create_context()
     io = imgui.get_io()
+    io.set_ini_filename(None)
     io.display_size = imgui.ImVec2(800, 600)
     io.backend_flags |= imgui.BackendFlags_.renderer_has_textures.value
     yield Harness()
@@ -91,3 +92,60 @@ def test_text_focus_cancels_prefix(gui: Harness):
     gui.frame(draw=field)
 
     assert not gui.state.prefix_pending
+
+
+def test_enter_opens_viewer_on_selection(gui: Harness):
+    gui.press(imgui.Key.enter)
+
+    assert gui.state.viewing
+    assert gui.state.selected.path.name == "0.jpg"
+
+
+def test_space_and_backspace_step_through_images_in_viewer(gui: Harness):
+    gui.press(imgui.Key.enter)
+
+    gui.press(imgui.Key.space)
+    gui.press(imgui.Key.space)
+    assert gui.state.selected.path.name == "2.jpg"
+
+    gui.press(imgui.Key.backspace)
+    assert gui.state.selected.path.name == "1.jpg"
+    assert gui.state.viewing
+
+
+def test_viewer_stops_at_both_ends(gui: Harness):
+    gui.press(imgui.Key.enter)
+
+    gui.press(imgui.Key.backspace)
+    assert gui.state.selected.path.name == "0.jpg"
+
+    for _ in range(10):
+        gui.press(imgui.Key.space)
+    assert gui.state.selected.path.name == "5.jpg"
+
+
+def test_escape_closes_viewer_and_keeps_selection(gui: Harness):
+    gui.press(imgui.Key.enter)
+    gui.press(imgui.Key.space)
+
+    gui.press(imgui.Key.escape)
+
+    assert not gui.state.viewing
+    assert gui.state.selected.path.name == "1.jpg"
+
+
+def test_escape_cancels_prefix_before_closing_viewer(gui: Harness):
+    gui.press(imgui.Key.enter)
+    gui.ctrl_x()
+
+    gui.press(imgui.Key.escape)
+
+    assert not gui.state.prefix_pending
+    assert gui.state.viewing
+
+
+def test_space_does_nothing_in_grid(gui: Harness):
+    gui.press(imgui.Key.space)
+
+    assert gui.state.selected.path.name == "0.jpg"
+    assert not gui.state.viewing

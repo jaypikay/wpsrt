@@ -26,7 +26,7 @@ from xdg_base_dirs import xdg_config_home
 
 from wpsrt.gui.keys import NAMEABLE_KEYS, key_name
 from wpsrt.gui.navigation import Motion, move_index
-from wpsrt.gui.thumbnails import ThumbnailCache
+from wpsrt.gui.thumbnails import FULL_SIZE, MAX_FULL_TEXTURES, ThumbnailCache
 from wpsrt.tools.gallery import (
     GalleryItem,
     Rating,
@@ -57,7 +57,8 @@ SELECTED_THICKNESS = 3.0
 HELP_TEXT = (
     "hjkl move  gg/G first/last  0/$ row  ^d/^u page\n"
     "H/L tab  / search  x clear filters\n"
-    "m mark  M invert  u unmark  ^x <key> key-handler"
+    "m mark  M invert  u unmark  ^x <key> key-handler\n"
+    "Enter view  Esc close  Space/Backspace next/prev"
 )
 MARK_COLOR = imgui.IM_COL32(255, 160, 40, 255)
 MARK_SIZE = 14.0
@@ -98,6 +99,8 @@ class _State:
     cell_size: int = DEFAULT_CELL
     selected: GalleryItem | None = None
     thumbs: ThumbnailCache | None = None
+    full: ThumbnailCache | None = None
+    viewing: bool = False
     columns: int = 1
     page_rows: int = 1
     scroll_to_selected: bool = False
@@ -453,6 +456,17 @@ def _shifted_key(state: _State, key: imgui.Key) -> bool:
     return True
 
 
+def _handle_viewer_keys(state: _State) -> None:
+    """Esc closes the viewer, Space/Backspace step to the next/previous image."""
+    if imgui.is_key_pressed(imgui.Key.escape, False):
+        state.viewing = False
+        state.scroll_to_selected = True
+    elif imgui.is_key_pressed(imgui.Key.space):
+        _move(state, Motion.RIGHT)
+    elif imgui.is_key_pressed(imgui.Key.backspace):
+        _move(state, Motion.LEFT)
+
+
 def _handle_keys(state: _State) -> None:
     """Applies vim-style keys unless a text field has keyboard focus."""
     io = imgui.get_io()
@@ -475,6 +489,10 @@ def _handle_keys(state: _State) -> None:
             _move(state, Motion.HALF_PAGE_UP)
         return
 
+    if state.viewing:
+        _handle_viewer_keys(state)
+        return
+
     if io.key_shift:
         for key in (imgui.Key.g, imgui.Key.h, imgui.Key.l, imgui.Key._4, imgui.Key.m):
             if imgui.is_key_pressed(key):
@@ -494,6 +512,8 @@ def _handle_keys(state: _State) -> None:
             state.pending_g = False
             _move(state, motion)
 
+    if imgui.is_key_pressed(imgui.Key.enter, False) and state.selected is not None:
+        state.viewing = True
     if imgui.is_key_pressed(imgui.Key.slash, False):
         state.focus_search = True
     if imgui.is_key_pressed(imgui.Key.x, False):
@@ -536,6 +556,38 @@ def _ensure_selection(state: _State) -> None:
     state.scroll_to_selected = True
 
 
+def _draw_viewer(state: _State) -> None:
+    """Draws the selected image scaled to fill the window."""
+    item = state.selected
+    if item is None or state.full is None:
+        return
+
+    # Warm the neighbours so Space/Backspace show up instantly.
+    items = state.view()
+    index = next((i for i, it in enumerate(items) if it is item), None)
+    if index is not None:
+        for neighbour in items[max(index - 1, 0) : index + 2]:
+            state.full.get(neighbour.path)
+
+    # The thumbnail stands in until the full-size decode finishes.
+    texture = state.full.get(item.path)
+    if texture is None and state.thumbs is not None:
+        texture = state.thumbs.get(item.path)
+    if texture is None:
+        imgui.text_disabled("Loading...")
+        return
+
+    avail = imgui.get_content_region_avail()
+    size = texture.size_im_vec2()
+    scale = min(avail.x / max(size.x, 1.0), avail.y / max(size.y, 1.0))
+    width, height = size.x * scale, size.y * scale
+    start = imgui.get_cursor_pos()
+    imgui.set_cursor_pos(
+        _vec(start.x + (avail.x - width) / 2, start.y + (avail.y - height) / 2)
+    )
+    imgui.image(imgui.ImTextureRef(texture.texture_id), _vec(width, height))
+
+
 def _draw_status_bar(state: _State) -> None:
     imgui.separator()
     _ensure_selection(state)
@@ -544,8 +596,9 @@ def _draw_status_bar(state: _State) -> None:
 
 def _draw(state: _State) -> None:
     """Draws one frame: a full-viewport window with sidebar and tabbed grid."""
-    if state.thumbs is not None:
-        state.thumbs.poll()
+    for cache in (state.thumbs, state.full):
+        if cache is not None:
+            cache.poll()
     _handle_keys(state)
 
     viewport = imgui.get_main_viewport()
@@ -559,14 +612,19 @@ def _draw(state: _State) -> None:
     imgui.begin("##wpgui", None, flags)
 
     body_height = -imgui.get_frame_height_with_spacing()
-    if imgui.begin_child("##sidebar", _vec(SIDEBAR_WIDTH, body_height)):
-        _draw_sidebar(state)
-    imgui.end_child()
+    if state.viewing:
+        if imgui.begin_child("##viewer", _vec(0, body_height)):
+            _draw_viewer(state)
+        imgui.end_child()
+    else:
+        if imgui.begin_child("##sidebar", _vec(SIDEBAR_WIDTH, body_height)):
+            _draw_sidebar(state)
+        imgui.end_child()
 
-    imgui.same_line()
-    if imgui.begin_child("##main", _vec(0, body_height)):
-        _draw_tabs(state)
-    imgui.end_child()
+        imgui.same_line()
+        if imgui.begin_child("##main", _vec(0, body_height)):
+            _draw_tabs(state)
+        imgui.end_child()
 
     _draw_status_bar(state)
 
@@ -584,10 +642,13 @@ def main() -> None:
     def _init() -> None:
         # GL context exists only once the window is up.
         state.thumbs = ThumbnailCache()
+        state.full = ThumbnailCache(FULL_SIZE, MAX_FULL_TEXTURES)
 
     def _shutdown() -> None:
         if state.thumbs is not None:
             state.thumbs.close()
+        if state.full is not None:
+            state.full.close()
         state.runner.shutdown(wait=False)
 
     from imgui_bundle import hello_imgui

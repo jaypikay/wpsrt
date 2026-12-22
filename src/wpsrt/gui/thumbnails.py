@@ -22,15 +22,26 @@ from PIL import Image
 logger = logging.getLogger(__name__)
 
 THUMB_SIZE = 384
+FULL_SIZE = 4096
 WORKER_COUNT = 4
 MAX_TEXTURES = 600
+MAX_FULL_TEXTURES = 5
 UPLOADS_PER_FRAME = 8
 
 
 class ThumbnailCache:
-    """Loads thumbnails in the background and keeps an LRU of textures."""
+    """Loads images in the background and keeps an LRU of textures.
 
-    def __init__(self) -> None:
+    Args:
+        max_side: Longest edge images are downscaled to.
+        max_textures: Textures kept before the least recently used is freed.
+    """
+
+    def __init__(
+        self, max_side: int = THUMB_SIZE, max_textures: int = MAX_TEXTURES
+    ) -> None:
+        self._max_side = max_side
+        self._max_textures = max_textures
         self._pool = ThreadPoolExecutor(max_workers=WORKER_COUNT)
         self._decoded: queue.Queue[tuple[Path, np.ndarray | None]] = queue.Queue()
         self._pending: set[Path] = set()
@@ -65,7 +76,7 @@ class ThumbnailCache:
                 continue
             self._textures[path] = immvision.GlTexture(pixels)
 
-        while len(self._textures) > MAX_TEXTURES:
+        while len(self._textures) > self._max_textures:
             self._textures.popitem(last=False)
 
     def close(self) -> None:
@@ -76,8 +87,8 @@ class ThumbnailCache:
         """Worker: decodes ``path`` into an RGBA array, ``None`` on failure."""
         try:
             with Image.open(path) as image:
-                image.draft("RGB", (THUMB_SIZE, THUMB_SIZE))
-                image.thumbnail((THUMB_SIZE, THUMB_SIZE))
+                image.draft("RGB", (self._max_side, self._max_side))
+                image.thumbnail((self._max_side, self._max_side))
                 pixels = np.asarray(image.convert("RGBA"))
         except (OSError, Image.DecompressionBombError):
             logger.warning("Cannot load thumbnail: %s", path)
