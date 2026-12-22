@@ -261,3 +261,24 @@ def test_add_dialog_enter_adds_first_matching_tag(
 
     assert stored == [(items[0].path, [("seascape", 1.0)])]
     assert ("seascape", 1.0) in gui.state.selected.tags
+
+
+def test_add_dialog_refocuses_empty_input_after_adding(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch
+):
+    from wpsrt.tools import hashing
+
+    monkeypatch.setattr(hashing, "store_image_tags", lambda path, tags: None)
+    items = gui.state.items
+    items[1] = GalleryItem(items[1].path, Rating.SFW, (("seascape", 0.9),))
+    gui.press(imgui.Key.t)
+    _draw_dialog_frames(gui, 2)
+    gui.io.add_input_characters_utf8("sea")
+    _draw_dialog_frames(gui, 2)
+    _draw_dialog_frames(gui, 2, (imgui.Key.enter, True))
+    _draw_dialog_frames(gui, 2, (imgui.Key.enter, False))
+
+    gui.io.add_input_characters_utf8("x")
+    _draw_dialog_frames(gui, 2)
+
+    assert gui.state.dialog_search == "x"

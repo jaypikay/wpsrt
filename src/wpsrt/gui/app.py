@@ -120,6 +120,8 @@ class _State:
     dialog: Dialog = Dialog.NONE
     dialog_opening: bool = False
     dialog_search: str = ""
+    dialog_generation: int = 0
+    dialog_refocus: bool = False
     quit_requested: bool = False
     columns: int = 1
     page_rows: int = 1
@@ -618,13 +620,26 @@ def _close_dialog(state: _State) -> None:
     state.dialog = Dialog.NONE
 
 
+def _add_and_refocus(state: _State, item: GalleryItem, tag: str) -> None:
+    """Adds ``tag`` and readies an empty, focused input for the next one.
+
+    ImGui ignores outside edits to a focused text field, so a new widget id
+    (generation) is used to reset it.
+    """
+    _update_item(state, item, add_tag(item, tag))
+    state.dialog_search = ""
+    state.dialog_generation += 1
+    state.dialog_refocus = True
+
+
 def _draw_add_tags(state: _State, item: GalleryItem) -> None:
     """Lists existing tags the image lacks; click or Enter adds one."""
-    if imgui.is_window_appearing():
+    if imgui.is_window_appearing() or state.dialog_refocus:
         imgui.set_keyboard_focus_here()
+        state.dialog_refocus = False
     imgui.set_next_item_width(-1)
     entered, state.dialog_search = imgui.input_text_with_hint(
-        "##tagsearch",
+        f"##tagsearch{state.dialog_generation}",
         "search tags (Enter: add first match)",
         state.dialog_search,
         imgui.InputTextFlags_.enter_returns_true.value,
@@ -641,14 +656,13 @@ def _draw_add_tags(state: _State, item: GalleryItem) -> None:
         if not needle or not candidates:
             _close_dialog(state)
             return
-        _update_item(state, item, add_tag(item, candidates[0]))
-        state.dialog_search = ""
+        _add_and_refocus(state, item, candidates[0])
         return
 
     if imgui.begin_child("##candidates"):
         for tag in candidates[:MAX_DIALOG_TAGS]:
             if imgui.selectable(tag, False)[0]:
-                _update_item(state, item, add_tag(item, tag))
+                _add_and_refocus(state, item, tag)
                 break
     imgui.end_child()
 
