@@ -1,0 +1,38 @@
+#!/bin/sh
+# Example wpgui key handler. Install:
+#   install -Dm755 scripts/key-handler ~/.config/wpsrt/key-handler
+# Called by wpgui after Ctrl-x as: key-handler <key>, paths on stdin.
+
+key="$1"
+file="$(head -n 1)"
+
+case "$key" in
+w)
+    [ -n "$file" ] || exit 1
+    if command -v swww >/dev/null; then
+        swww img "$file"
+    elif command -v hyprctl >/dev/null && command -v hyprpaper >/dev/null; then
+        hyprctl hyprpaper preload "$file" &&
+            hyprctl hyprpaper wallpaper ",$file"
+    elif command -v feh >/dev/null; then
+        feh --bg-fill "$file"
+    elif command -v gsettings >/dev/null; then
+        gsettings set org.gnome.desktop.background picture-uri "file://$file"
+        gsettings set org.gnome.desktop.background picture-uri-dark "file://$file"
+    else
+        echo "No wallpaper setter found"
+        exit 1
+    fi
+    echo "Wallpaper: ${file##*/}"
+    ;;
+y)
+    # Copy the paths to the clipboard.
+    command -v wl-copy >/dev/null || exit 1
+    wl-copy
+    echo "Copied path(s)"
+    ;;
+*)
+    echo "No action for '$key'"
+    exit 1
+    ;;
+esac

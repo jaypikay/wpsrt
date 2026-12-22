@@ -292,6 +292,30 @@ def list_tags() -> list[tuple[str, int]]:
     return [(name, count) for name, count in rows]
 
 
+def fetch_image_tags() -> dict[str, list[tuple[str, float]]]:
+    """Returns every hashed image with its tags.
+
+    Returns:
+        A mapping of filename to ``(tag, confidence)`` tuples, descending by
+        confidence. Images without tags map to an empty list.
+    """
+    db_con = init_hashdb()
+    cur = db_con.cursor()
+    result: dict[str, list[tuple[str, float]]] = {
+        row[0]: [] for row in cur.execute("SELECT filename FROM hashes").fetchall()
+    }
+    rows = cur.execute(
+        """SELECT h.filename, t.name, it.confidence
+           FROM image_tags it
+           JOIN tags t ON t.id = it.tag_id
+           JOIN hashes h ON h.uuid = it.image_uuid
+           ORDER BY it.confidence DESC"""
+    ).fetchall()
+    for filename, tag, confidence in rows:
+        result[filename].append((tag, confidence))
+    return result
+
+
 def search_image_tags(
     tag_names: list[str],
 ) -> list[tuple[str, list[tuple[str, float]]]]:

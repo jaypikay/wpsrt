@@ -1,0 +1,85 @@
+"""Asynchronous thumbnail loading and GPU texture cache for the gallery.
+
+Decoding runs on worker threads. Texture upload and release need the OpenGL
+context, so they only happen in :meth:`ThumbnailCache.poll`, called from the
+GUI thread once per frame:
+
+    request(path) -> worker decodes -> queue -> poll() uploads -> get(path)
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from imgui_bundle import immvision
+from PIL import Image
+
+logger = logging.getLogger(__name__)
+
+THUMB_SIZE = 384
+WORKER_COUNT = 4
+MAX_TEXTURES = 600
+UPLOADS_PER_FRAME = 8
+
+
+class ThumbnailCache:
+    """Loads thumbnails in the background and keeps an LRU of textures."""
+
+    def __init__(self) -> None:
+        self._pool = ThreadPoolExecutor(max_workers=WORKER_COUNT)
+        self._decoded: queue.Queue[tuple[Path, np.ndarray | None]] = queue.Queue()
+        self._pending: set[Path] = set()
+        self._textures: OrderedDict[Path, immvision.GlTexture] = OrderedDict()
+        self._failed: set[Path] = set()
+
+    def get(self, path: Path) -> immvision.GlTexture | None:
+        """Returns the texture for ``path``, requesting a load if missing."""
+        texture = self._textures.get(path)
+        if texture is not None:
+            self._textures.move_to_end(path)
+            return texture
+
+        if path in self._pending or path in self._failed:
+            return None
+
+        self._pending.add(path)
+        self._pool.submit(self._decode, path)
+        return None
+
+    def poll(self) -> None:
+        """Uploads decoded thumbnails and evicts the least recently used."""
+        for _ in range(UPLOADS_PER_FRAME):
+            try:
+                path, pixels = self._decoded.get_nowait()
+            except queue.Empty:
+                break
+
+            self._pending.discard(path)
+            if pixels is None:
+                self._failed.add(path)
+                continue
+            self._textures[path] = immvision.GlTexture(pixels)
+
+        while len(self._textures) > MAX_TEXTURES:
+            self._textures.popitem(last=False)
+
+    def close(self) -> None:
+        """Stops the workers without waiting for queued decodes."""
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _decode(self, path: Path) -> None:
+        """Worker: decodes ``path`` into an RGBA array, ``None`` on failure."""
+        try:
+            with Image.open(path) as image:
+                image.draft("RGB", (THUMB_SIZE, THUMB_SIZE))
+                image.thumbnail((THUMB_SIZE, THUMB_SIZE))
+                pixels = np.asarray(image.convert("RGBA"))
+        except (OSError, Image.DecompressionBombError):
+            logger.warning("Cannot load thumbnail: %s", path)
+            pixels = None
+        self._decoded.put((path, pixels))

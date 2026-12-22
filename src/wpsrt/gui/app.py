@@ -1,0 +1,604 @@
+"""Dear ImGui gallery for tagged wallpapers (``wpgui``).
+
+Layout:
+
+    +--------------+----------------------------------+
+    | tag filter   | [SFW] [NSFW] [Unrated]           |
+    |  search      |  +----+ +----+ +----+ +----+      |
+    |  tag list    |  |    | |    | |    | |    |      |
+    |--------------|  +----+ +----+ +----+ +----+      |
+    | selected     |  ...                             |
+    |  image tags  |                                  |
+    +--------------+----------------------------------+
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import click
+from imgui_bundle import imgui, immapp, immvision
+from xdg_base_dirs import xdg_config_home
+
+from wpsrt.gui.keys import NAMEABLE_KEYS, key_name
+from wpsrt.gui.navigation import Motion, move_index
+from wpsrt.gui.thumbnails import ThumbnailCache
+from wpsrt.tools.gallery import (
+    GalleryItem,
+    Rating,
+    filter_items,
+    format_size,
+    image_info,
+    load_items,
+    tag_counts,
+)
+from wpsrt.tools.keyhandler import HandlerResult, handler_path, run_handler
+
+logger = logging.getLogger(__name__)
+
+WINDOW_TITLE = "wpgui"
+WINDOW_SIZE = (1400, 900)
+INI_FILE = xdg_config_home() / "wpsrt" / "wpgui.ini"
+SIDEBAR_WIDTH = 320
+CELL_GAP = 8
+MIN_CELL = 96
+MAX_CELL = 384
+DEFAULT_CELL = 200
+MAX_TAGS_SHOWN = 300
+SELECTED_COLOR = imgui.IM_COL32(80, 160, 255, 255)
+PLACEHOLDER_COLOR = imgui.IM_COL32(50, 50, 55, 255)
+BACKGROUND_COLOR = imgui.IM_COL32(30, 30, 34, 255)
+ROUNDING = 4.0
+SELECTED_THICKNESS = 3.0
+HELP_TEXT = (
+    "hjkl move  gg/G first/last  0/$ row  ^d/^u page\n"
+    "H/L tab  / search  x clear filters\n"
+    "m mark  M invert  u unmark  ^x <key> key-handler"
+)
+MARK_COLOR = imgui.IM_COL32(255, 160, 40, 255)
+MARK_SIZE = 14.0
+CANCEL_KEYS: tuple[imgui.Key, ...] = (
+    imgui.Key.escape,
+    imgui.Key.enter,
+    imgui.Key.space,
+    imgui.Key.tab,
+    imgui.Key.backspace,
+)
+"""Keys that leave ``Ctrl-x`` mode without calling the handler."""
+PREFIX_STATUS = "C-x ... (Esc cancels)"
+
+# Single-key motions, applied when no modifier is held.
+KEY_MOTIONS: dict[imgui.Key, Motion] = {
+    imgui.Key.h: Motion.LEFT,
+    imgui.Key.left_arrow: Motion.LEFT,
+    imgui.Key.l: Motion.RIGHT,
+    imgui.Key.right_arrow: Motion.RIGHT,
+    imgui.Key.k: Motion.UP,
+    imgui.Key.up_arrow: Motion.UP,
+    imgui.Key.j: Motion.DOWN,
+    imgui.Key.down_arrow: Motion.DOWN,
+    imgui.Key._0: Motion.ROW_START,
+    imgui.Key.home: Motion.FIRST,
+    imgui.Key.end: Motion.LAST,
+}
+
+
+@dataclass
+class _State:
+    """Mutable GUI state."""
+
+    items: list[GalleryItem] = field(default_factory=list)
+    rating: Rating = Rating.SFW
+    required_tags: set[str] = field(default_factory=set)
+    tag_search: str = ""
+    cell_size: int = DEFAULT_CELL
+    selected: GalleryItem | None = None
+    thumbs: ThumbnailCache | None = None
+    columns: int = 1
+    page_rows: int = 1
+    scroll_to_selected: bool = False
+    focus_search: bool = False
+    search_generation: int = 0
+    pending_g: bool = False
+    force_rating: Rating | None = None
+    marks: set[Path] = field(default_factory=set)
+    prefix_pending: bool = False
+    status: str = ""
+    runner: ThreadPoolExecutor = field(
+        default_factory=lambda: ThreadPoolExecutor(max_workers=1)
+    )
+    _view_key: tuple[Rating, frozenset[str]] | None = None
+    _view: list[GalleryItem] = field(default_factory=list)
+
+    def view(self) -> list[GalleryItem]:
+        """Items of the active tab matching the tag filter (cached)."""
+        key = (self.rating, frozenset(self.required_tags))
+        if key != self._view_key:
+            self._view = filter_items(self.items, self.rating, self.required_tags)
+            self._view_key = key
+        return self._view
+
+    def invalidate(self) -> None:
+        self._view_key = None
+
+
+def _vec(x: float, y: float) -> imgui.ImVec2:
+    return imgui.ImVec2(x, y)
+
+
+def _flags(*flags: imgui.WindowFlags_) -> int:
+    return sum(flag.value for flag in flags)
+
+
+def _fit(texture: immvision.GlTexture, box: float) -> tuple[float, float]:
+    """Scales a texture to fit a ``box`` x ``box`` square, keeping aspect."""
+    size = texture.size_im_vec2()
+    scale = box / max(size.x, size.y, 1.0)
+    return size.x * scale, size.y * scale
+
+
+def _draw_tag_filter(state: _State) -> None:
+    imgui.text("Tag filter")
+    imgui.set_next_item_width(-1)
+    if state.focus_search:
+        imgui.set_keyboard_focus_here()
+        state.focus_search = False
+
+    entered, state.tag_search = imgui.input_text_with_hint(
+        f"##search{state.search_generation}",
+        "search tags (Enter: add first match)",
+        state.tag_search,
+        imgui.InputTextFlags_.enter_returns_true.value,
+    )
+
+    if state.required_tags:
+        if imgui.small_button("Clear all"):
+            state.required_tags.clear()
+        for tag in sorted(state.required_tags):
+            if imgui.small_button(f"x {tag}##sel"):
+                state.required_tags.discard(tag)
+                break
+
+        imgui.separator()
+
+    counts = tag_counts(state.view())
+    needle = state.tag_search.strip().lower()
+    shown = [
+        (tag, count)
+        for tag, count in counts
+        if tag not in state.required_tags and needle in tag.lower()
+    ]
+
+    if entered:
+        if shown:
+            state.required_tags.add(shown[0][0])
+        state.tag_search = ""
+        # A new widget id drops keyboard focus so vim keys work again.
+        state.search_generation += 1
+
+    # Counts reflect the current view, so picking a tag narrows the list
+    # to tags that still co-occur with it.
+    if imgui.begin_child(
+        "##taglist", _vec(0, imgui.get_content_region_avail().y * 0.5)
+    ):
+        for tag, count in shown[:MAX_TAGS_SHOWN]:
+            if imgui.selectable(f"{tag} ({count})", False)[0]:
+                state.required_tags.add(tag)
+    imgui.end_child()
+
+
+def _draw_details(state: _State) -> None:
+    item = state.selected
+    imgui.separator()
+    if item is None:
+        imgui.text_disabled("Select an image")
+        return
+
+    imgui.text_wrapped(item.path.name)
+    imgui.text_disabled(f"{item.rating.value} | {item.path.parent}")
+
+    texture = state.thumbs.get(item.path) if state.thumbs else None
+    if texture is not None:
+        width, height = _fit(texture, imgui.get_content_region_avail().x - 8)
+        imgui.image(imgui.ImTextureRef(texture.texture_id), _vec(width, height))
+
+    if not item.tags:
+        imgui.text_disabled("No tags")
+        return
+
+    # Tags are clickable: they add themselves to the filter.
+    for tag, confidence in item.tags:
+        imgui.progress_bar(confidence, _vec(60, 0), "")
+        imgui.same_line()
+        if imgui.selectable(f"{tag}  {confidence:.2f}", tag in state.required_tags)[0]:
+            state.required_tags.add(tag)
+
+
+def _draw_sidebar(state: _State) -> None:
+    if imgui.button("Reload"):
+        state.items = load_items()
+        state.selected = None
+        state.invalidate()
+
+    imgui.same_line()
+    imgui.set_next_item_width(-1)
+    _, state.cell_size = imgui.slider_int("##size", state.cell_size, MIN_CELL, MAX_CELL)
+
+    imgui.text_disabled(HELP_TEXT)
+    if state.marks:
+        imgui.text(f"{len(state.marks)} marked")
+    if state.status:
+        imgui.text_wrapped(state.status)
+    _draw_tag_filter(state)
+    _draw_details(state)
+
+
+def _draw_cell(state: _State, item: GalleryItem, index: int) -> None:
+    cell = float(state.cell_size)
+    imgui.push_id(index)
+    imgui.invisible_button("##cell", _vec(cell, cell))
+    clicked = imgui.is_item_clicked()
+    hovered = imgui.is_item_hovered()
+    p_min, p_max = imgui.get_item_rect_min(), imgui.get_item_rect_max()
+    imgui.pop_id()
+
+    draw = imgui.get_window_draw_list()
+    draw.add_rect_filled(p_min, p_max, BACKGROUND_COLOR, ROUNDING)
+
+    texture = state.thumbs.get(item.path) if state.thumbs else None
+    if texture is None:
+        draw.add_rect_filled(p_min, p_max, PLACEHOLDER_COLOR, ROUNDING)
+    else:
+        width, height = _fit(texture, cell)
+        offset_x, offset_y = (cell - width) / 2, (cell - height) / 2
+        draw.add_image(
+            imgui.ImTextureRef(texture.texture_id),
+            _vec(p_min.x + offset_x, p_min.y + offset_y),
+            _vec(p_min.x + offset_x + width, p_min.y + offset_y + height),
+        )
+
+    if item.path in state.marks:
+        draw.add_rect_filled(
+            _vec(p_min.x + 4, p_min.y + 4),
+            _vec(p_min.x + 4 + MARK_SIZE, p_min.y + 4 + MARK_SIZE),
+            MARK_COLOR,
+            ROUNDING,
+        )
+
+    if state.selected is item:
+        draw.add_rect(p_min, p_max, SELECTED_COLOR, ROUNDING, SELECTED_THICKNESS)
+
+    if clicked:
+        state.selected = item
+
+    if hovered:
+        tags = ", ".join(tag for tag, _ in item.tags) or "no tags"
+        imgui.set_tooltip(f"{item.path.name}\n{tags}")
+
+
+def _scroll_to_selected(
+    state: _State, items: list[GalleryItem], columns: int, step: int
+) -> None:
+    """Scrolls the grid just enough to bring the selected row into view."""
+    if not state.scroll_to_selected:
+        return
+
+    state.scroll_to_selected = False
+    if state.selected not in items:
+        return
+
+    row_top = (items.index(state.selected) // columns) * step
+    view_top = imgui.get_scroll_y()
+    view_height = imgui.get_window_height()
+    if row_top < view_top:
+        imgui.set_scroll_y(row_top)
+    elif row_top + step > view_top + view_height:
+        imgui.set_scroll_y(row_top + step - view_height)
+
+
+def _draw_grid(state: _State) -> None:
+    items = state.view()
+    if not items:
+        imgui.text_disabled("No images")
+        return
+
+    cell = state.cell_size
+    step = cell + CELL_GAP
+    columns = max(1, int((imgui.get_content_region_avail().x + CELL_GAP) // step))
+    rows = math.ceil(len(items) / columns)
+    state.columns = columns
+    state.page_rows = max(int(imgui.get_window_height() // step), 1)
+    _scroll_to_selected(state, items, columns, step)
+
+    clipper = imgui.ListClipper()
+    clipper.begin(rows, step)
+    while clipper.step():
+        for row in range(clipper.display_start, clipper.display_end):
+            for col in range(columns):
+                index = row * columns + col
+                if index >= len(items):
+                    break
+                if col > 0:
+                    imgui.same_line(0, CELL_GAP)
+                _draw_cell(state, items[index], index)
+            imgui.dummy(_vec(0, CELL_GAP - imgui.get_style().item_spacing.y))
+
+
+def _draw_tabs(state: _State) -> None:
+    if not imgui.begin_tab_bar("##ratings"):
+        return
+
+    for rating in Rating:
+        total = sum(1 for item in state.items if item.rating is rating)
+        if rating is Rating.UNRATED and total == 0:
+            continue
+        tab_flags = (
+            imgui.TabItemFlags_.set_selected.value
+            if state.force_rating is rating
+            else 0
+        )
+        opened, _ = imgui.begin_tab_item(
+            f"{rating.value} ({total})###{rating.name}", None, tab_flags
+        )
+        if not opened:
+            continue
+        if state.rating is not rating:
+            state.rating = rating
+            state.selected = None
+            state.invalidate()
+        if imgui.begin_child("##grid"):
+            _draw_grid(state)
+        imgui.end_child()
+        imgui.end_tab_item()
+    imgui.end_tab_bar()
+    state.force_rating = None
+
+
+def _move(state: _State, motion: Motion) -> None:
+    """Moves the selection through the filtered grid."""
+    items = state.view()
+    if not items:
+        return
+
+    current = items.index(state.selected) if state.selected in items else None
+    target = move_index(current, len(items), state.columns, motion, state.page_rows)
+    state.selected = items[target]
+    state.scroll_to_selected = True
+
+
+def _switch_tab(state: _State, step: int) -> None:
+    """Selects the next (``1``) or previous (``-1``) visible rating tab."""
+    visible = [
+        rating
+        for rating in Rating
+        if rating is not Rating.UNRATED
+        or any(item.rating is rating for item in state.items)
+    ]
+    state.force_rating = visible[(visible.index(state.rating) + step) % len(visible)]
+
+
+def _toggle_mark(state: _State) -> None:
+    if state.selected is not None:
+        state.marks ^= {state.selected.path}
+
+
+def _invert_marks(state: _State) -> None:
+    state.marks ^= {item.path for item in state.view()}
+
+
+def _handler_files(state: _State) -> list[Path]:
+    """Marked files in gallery order, else the selected file."""
+    if state.marks:
+        return [item.path for item in state.items if item.path in state.marks]
+    return [state.selected.path] if state.selected else []
+
+
+def _on_handler_done(state: _State, future: Future[HandlerResult]) -> None:
+    state.status = future.result().message
+
+
+def _invoke_handler(state: _State, key: str) -> None:
+    """Runs the key handler in the background, like sxiv's ``Ctrl-x``."""
+    files = _handler_files(state)
+    if not files:
+        state.status = "Nothing selected"
+        return
+
+    state.status = f"Running key-handler {key}..."
+    future = state.runner.submit(run_handler, key, files)
+    future.add_done_callback(lambda done: _on_handler_done(state, done))
+
+
+def _cancel_prefix(state: _State) -> None:
+    state.prefix_pending = False
+    state.status = ""
+
+
+def _handle_prefix(state: _State) -> None:
+    """Waits for the key after ``Ctrl-x`` and forwards it to the handler."""
+    cancelled = any(imgui.is_key_pressed(key, False) for key in CANCEL_KEYS)
+    if cancelled or imgui.is_mouse_clicked(imgui.MouseButton_.left):
+        _cancel_prefix(state)
+        return
+
+    io = imgui.get_io()
+    for key in NAMEABLE_KEYS:
+        if not imgui.is_key_pressed(key, False):
+            continue
+        name = key_name(key, io.key_ctrl, io.key_shift)
+        state.prefix_pending = False
+        if name is not None:
+            _invoke_handler(state, name)
+        return
+
+
+def _shifted_key(state: _State, key: imgui.Key) -> bool:
+    """Handles Shift+key commands. Returns True if one fired."""
+    if key is imgui.Key.g:
+        _move(state, Motion.LAST)
+    elif key is imgui.Key.h:
+        _switch_tab(state, -1)
+    elif key is imgui.Key.l:
+        _switch_tab(state, 1)
+    elif key is imgui.Key._4:
+        _move(state, Motion.ROW_END)
+    elif key is imgui.Key.m:
+        _invert_marks(state)
+    else:
+        return False
+    return True
+
+
+def _handle_keys(state: _State) -> None:
+    """Applies vim-style keys unless a text field has keyboard focus."""
+    io = imgui.get_io()
+    if io.want_text_input:
+        # Typing must never leave a half-entered Ctrl-x armed.
+        _cancel_prefix(state)
+        return
+
+    if state.prefix_pending:
+        _handle_prefix(state)
+        return
+
+    if io.key_ctrl:
+        if imgui.is_key_pressed(imgui.Key.x, False):
+            state.prefix_pending = True
+            state.status = PREFIX_STATUS
+        if imgui.is_key_pressed(imgui.Key.d):
+            _move(state, Motion.HALF_PAGE_DOWN)
+        elif imgui.is_key_pressed(imgui.Key.u):
+            _move(state, Motion.HALF_PAGE_UP)
+        return
+
+    if io.key_shift:
+        for key in (imgui.Key.g, imgui.Key.h, imgui.Key.l, imgui.Key._4, imgui.Key.m):
+            if imgui.is_key_pressed(key):
+                state.pending_g = False
+                _shifted_key(state, key)
+        return
+
+    if imgui.is_key_pressed(imgui.Key.g, False):
+        # gg: the second press jumps to the first item.
+        if state.pending_g:
+            _move(state, Motion.FIRST)
+        state.pending_g = not state.pending_g
+        return
+
+    for key, motion in KEY_MOTIONS.items():
+        if imgui.is_key_pressed(key):
+            state.pending_g = False
+            _move(state, motion)
+
+    if imgui.is_key_pressed(imgui.Key.slash, False):
+        state.focus_search = True
+    if imgui.is_key_pressed(imgui.Key.x, False):
+        state.required_tags.clear()
+    if imgui.is_key_pressed(imgui.Key.m, False):
+        _toggle_mark(state)
+    if imgui.is_key_pressed(imgui.Key.u, False):
+        state.marks.clear()
+
+
+def _status_line(state: _State) -> str:
+    """Builds ``3/230  /full/path.jpg  2.3 MB  3840x2160``."""
+    items = state.view()
+    if not items:
+        return "-/-"
+
+    item = state.selected
+    position = next((i + 1 for i, it in enumerate(items) if it is item), None)
+    counter = f"{position or '-'}/{len(items)}"
+    if item is None:
+        return counter
+
+    info = image_info(item.path)
+    size = format_size(info.size_bytes) if info.size_bytes is not None else "?"
+    width, height = info.resolution or (0, 0)
+    resolution = f"{width}x{height}" if info.resolution else "?"
+    return f"{counter}  {item.path}  {size}  {resolution}"
+
+
+def _ensure_selection(state: _State) -> None:
+    """Selects the first image whenever the selection is not in the view.
+
+    Covers startup, reload, tab switches and filter changes.
+    """
+    items = state.view()
+    if any(item is state.selected for item in items):
+        return
+
+    state.selected = items[0] if items else None
+    state.scroll_to_selected = True
+
+
+def _draw_status_bar(state: _State) -> None:
+    imgui.separator()
+    _ensure_selection(state)
+    imgui.text(_status_line(state))
+
+
+def _draw(state: _State) -> None:
+    """Draws one frame: a full-viewport window with sidebar and tabbed grid."""
+    if state.thumbs is not None:
+        state.thumbs.poll()
+    _handle_keys(state)
+
+    viewport = imgui.get_main_viewport()
+    imgui.set_next_window_pos(viewport.work_pos)
+    imgui.set_next_window_size(viewport.work_size)
+    flags = _flags(
+        imgui.WindowFlags_.no_decoration,
+        imgui.WindowFlags_.no_move,
+        imgui.WindowFlags_.no_saved_settings,
+    )
+    imgui.begin("##wpgui", None, flags)
+
+    body_height = -imgui.get_frame_height_with_spacing()
+    if imgui.begin_child("##sidebar", _vec(SIDEBAR_WIDTH, body_height)):
+        _draw_sidebar(state)
+    imgui.end_child()
+
+    imgui.same_line()
+    if imgui.begin_child("##main", _vec(0, body_height)):
+        _draw_tabs(state)
+    imgui.end_child()
+
+    _draw_status_bar(state)
+
+    imgui.end()
+
+
+@click.command()
+def main() -> None:
+    """Browse tagged wallpapers in a filterable SFW/NSFW gallery."""
+    state = _State(items=load_items())
+    if not state.items:
+        logger.warning("Hash database is empty; run `wphash` and `wphash -m tag`")
+    logger.info("key-handler: %s", handler_path())
+
+    def _init() -> None:
+        # GL context exists only once the window is up.
+        state.thumbs = ThumbnailCache()
+
+    def _shutdown() -> None:
+        if state.thumbs is not None:
+            state.thumbs.close()
+        state.runner.shutdown(wait=False)
+
+    from imgui_bundle import hello_imgui
+
+    params = hello_imgui.RunnerParams()
+    params.app_window_params.window_title = WINDOW_TITLE
+    params.app_window_params.window_geometry.size = WINDOW_SIZE
+    INI_FILE.parent.mkdir(parents=True, exist_ok=True)
+    params.ini_folder_type = hello_imgui.IniFolderType.absolute_path
+    params.ini_filename = str(INI_FILE)
+    params.callbacks.post_init = _init
+    params.callbacks.before_exit = _shutdown
+    params.callbacks.show_gui = lambda: _draw(state)
+    immapp.run(params)

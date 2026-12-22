@@ -3,7 +3,7 @@ name = "wpsrt"
 version = "2.8.0"
 description = ""
 authors = [{ name = "jpk", email = "jpk@goatpr0n.de" }]
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "click>=8.1.8,<9",
     "imagehash>=4.3.2",
@@ -13,6 +13,7 @@ dependencies = [
     "sentence-transformers>=5.3.0",
     "xdg-base-dirs>=6.0.2",
     "clickusagemd[rocm]",
+    "imgui-bundle>=1.93.101",
 ]
 
 [project.optional-dependencies]
@@ -93,6 +94,7 @@ explicit = true
 wpsrt = "wpsrt.main:wpsort"
 wphash = "wpsrt.main:wphash"
 wpsearch = "wpsrt.main:wpsearch"
+wpgui = "wpsrt.gui.app:main"
 wpsrt-convert = "wpsrt.main:wpconvert"
 wpsrt-nsfwinspect = "wpsrt.inspector:nsfw_inspect"
 

@@ -47,3 +47,18 @@ Options:
 ```
 
 **SOURCE** currently defaults to `~/Pictures/wallpapers` and **TARGET** to `~/Pictures/wallpapers/by-resolution`.
+
+## wpgui key handler
+
+`wpgui` follows sxiv's key-handler model. Press `Ctrl-x`, then a key. The
+executable `~/.config/wpsrt/key-handler` runs as `key-handler <key>`
+(`w`, `W`, `C-c`, ...) with file paths on stdin, one per line: the marked
+files, or the selected file if none are marked. Marks: `m` toggle,
+`M` invert, `u` clear.
+
+```bash
+install -Dm755 scripts/key-handler ~/.config/wpsrt/key-handler
+```
+
+The example script sets the wallpaper on `w` (swww, hyprpaper, feh or
+GNOME) and copies paths on `y`.
