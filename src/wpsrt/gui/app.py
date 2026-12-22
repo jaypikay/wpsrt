@@ -29,6 +29,18 @@ from xdg_base_dirs import xdg_config_home
 from wpsrt.gui.keys import NAMEABLE_KEYS, key_name
 from wpsrt.gui.navigation import Motion, move_index
 from wpsrt.gui.thumbnails import FULL_SIZE, MAX_FULL_TEXTURES, ThumbnailCache
+from wpsrt.gui.viewlayout import (
+    ANCHOR_KEYS,
+    Anchor,
+    ViewMode,
+    anchor_pan,
+    clamp_pan,
+    next_mode,
+    place,
+    scaled_size,
+    tile_origins,
+)
+from wpsrt.gui.window import FullscreenWindow
 from wpsrt.tools import thumbcache
 from wpsrt.tools.gallery import (
     GalleryItem,
@@ -67,6 +79,8 @@ HELP_TEXT = (
     "H/L tab  / search  x clear filters\n"
     "m mark  M invert  ^x <key> key-handler\n"
     "Enter view  Esc/Enter close  Space/Backspace next/prev\n"
+    "f fullscreen/fit  v actual  t tile  hjkl pan  +/- zoom\n"
+    "qweasdyxc snap oversized image to edge/corner\n"
     "t add tag  u remove tag  U unmark  q quit  +/- size"
 )
 MARK_COLOR = imgui.IM_COL32(255, 160, 40, 255)
@@ -81,6 +95,17 @@ CANCEL_KEYS: tuple[imgui.Key, ...] = (
 """Keys that leave ``Ctrl-x`` mode without calling the handler."""
 DIALOG_SIZE = (360.0, 420.0)
 MAX_DIALOG_TAGS = 200
+PAN_STEP = 80.0
+ZOOM_STEP = 1.25
+MIN_ZOOM = 0.05
+MAX_ZOOM = 32.0
+PAN_KEYS: dict[imgui.Key, tuple[float, float]] = {
+    imgui.Key.h: (PAN_STEP, 0.0),
+    imgui.Key.l: (-PAN_STEP, 0.0),
+    imgui.Key.k: (0.0, PAN_STEP),
+    imgui.Key.j: (0.0, -PAN_STEP),
+}
+"""Image movement per key press: like scrolling, the view moves in the key's direction."""
 CLOSE_VIEWER_KEYS = (imgui.Key.escape, imgui.Key.enter)
 PREFIX_STATUS = "C-x ... (Esc cancels)"
 
@@ -122,6 +147,11 @@ class _State:
     thumbs: ThumbnailCache | None = None
     full: ThumbnailCache | None = None
     viewing: bool = False
+    view_mode: ViewMode = ViewMode.WINDOW
+    window: FullscreenWindow = field(default_factory=FullscreenWindow)
+    zoom: float = 1.0
+    pan: tuple[float, float] = (0.0, 0.0)
+    pending_anchor: Anchor | None = None
     dialog: Dialog = Dialog.NONE
     dialog_opening: bool = False
     dialog_search: str = ""
@@ -538,17 +568,85 @@ def _handle_tag_keys(state: _State) -> None:
         _open_dialog(state, Dialog.REMOVE_TAG)
 
 
+def _reset_view(state: _State) -> None:
+    state.zoom = 1.0
+    state.pan = (0.0, 0.0)
+    state.pending_anchor = None
+
+
+def _set_view_mode(state: _State, mode: ViewMode) -> None:
+    """Switches viewer mode, entering/leaving real fullscreen as needed."""
+    _reset_view(state)
+    if mode is state.view_mode:
+        return
+
+    state.view_mode = mode
+    if mode is ViewMode.WINDOW:
+        state.window.leave()
+    else:
+        state.window.enter()
+
+
+def _handle_zoom_view(state: _State) -> None:
+    """``+`` / ``-`` zoom the fullscreen image."""
+    typed = _typed_chars()
+    steps = typed.count("+") + typed.count("=") - typed.count("-")
+    if steps == 0:
+        return
+
+    zoom = state.zoom * ZOOM_STEP**steps
+    state.zoom = max(MIN_ZOOM, min(MAX_ZOOM, zoom))
+
+
+def _handle_pan_keys(state: _State) -> None:
+    """hjkl move the image; qweasdyxc snap it to an edge or corner."""
+    for key, (dx, dy) in PAN_KEYS.items():
+        if imgui.is_key_pressed(key):
+            state.pan = (state.pan[0] + dx, state.pan[1] + dy)
+            state.pending_anchor = None
+
+    for key, anchor in ANCHOR_KEYS.items():
+        if imgui.is_key_pressed(key, False):
+            state.pending_anchor = anchor
+
+
+def _handle_view_mode_keys(state: _State) -> None:
+    """``f`` enters fullscreen/toggles fit; ``v`` actual size; ``t`` tiles."""
+    if imgui.is_key_pressed(imgui.Key.f, False):
+        _set_view_mode(state, next_mode(state.view_mode))
+        return
+
+    if state.view_mode is ViewMode.WINDOW:
+        return
+
+    if imgui.is_key_pressed(imgui.Key.v, False):
+        _set_view_mode(state, ViewMode.ACTUAL)
+        return
+
+    if imgui.is_key_pressed(imgui.Key.t, False):
+        _set_view_mode(state, ViewMode.TILE)
+        return
+
+    _handle_zoom_view(state)
+    _handle_pan_keys(state)
+
+
 def _handle_viewer_keys(state: _State) -> None:
     """Esc/Enter close the viewer, Space/Backspace step to the next/previous image."""
     if any(imgui.is_key_pressed(key, False) for key in CLOSE_VIEWER_KEYS):
         state.viewing = False
         state.scroll_to_selected = True
+        _set_view_mode(state, ViewMode.WINDOW)
     elif imgui.is_key_pressed(imgui.Key.space):
         _move(state, Motion.RIGHT)
+        _reset_view(state)
     elif imgui.is_key_pressed(imgui.Key.backspace):
         _move(state, Motion.LEFT)
+        _reset_view(state)
     else:
-        _handle_tag_keys(state)
+        _handle_view_mode_keys(state)
+        if state.view_mode is ViewMode.WINDOW:
+            _handle_tag_keys(state)
 
 
 def _typed_chars() -> str:
@@ -903,15 +1001,37 @@ def _draw_viewer(state: _State) -> None:
         imgui.text_disabled("Loading...")
         return
 
-    avail = imgui.get_content_region_avail()
-    size = texture.size_im_vec2()
-    scale = min(avail.x / max(size.x, 1.0), avail.y / max(size.y, 1.0))
-    width, height = size.x * scale, size.y * scale
-    start = imgui.get_cursor_pos()
-    imgui.set_cursor_pos(
-        _vec(start.x + (avail.x - width) / 2, start.y + (avail.y - height) / 2)
-    )
-    imgui.image(imgui.ImTextureRef(texture.texture_id), _vec(width, height))
+    _draw_image(state, texture)
+
+
+def _draw_image(state: _State, texture: immvision.GlTexture) -> None:
+    """Draws the texture per the view mode, zoom and pan."""
+    avail_vec = imgui.get_content_region_avail()
+    avail = (avail_vec.x, avail_vec.y)
+    image = texture.size_im_vec2()
+    size = scaled_size((image.x, image.y), avail, state.view_mode, state.zoom)
+
+    # Tiles wrap around, so only a single image is kept on screen.
+    if state.pending_anchor is not None:
+        state.pan = anchor_pan(size, avail, state.pending_anchor)
+        state.pending_anchor = None
+    if state.view_mode is not ViewMode.TILE:
+        state.pan = clamp_pan(size, avail, state.pan)
+
+    # Drawn via the draw list so an oversized image adds no scroll extent.
+    origin = imgui.get_cursor_screen_pos()
+    corner = place(size, avail, state.pan)
+    positions = [corner]
+    if state.view_mode is ViewMode.TILE:
+        positions = tile_origins(corner, size, avail)
+
+    ref = imgui.ImTextureRef(texture.texture_id)
+    draw_list = imgui.get_window_draw_list()
+    for x, y in positions:
+        top_left = _vec(origin.x + x, origin.y + y)
+        draw_list.add_image(
+            ref, top_left, _vec(top_left.x + size[0], top_left.y + size[1])
+        )
 
 
 def _start_caching(state: _State) -> None:
@@ -974,7 +1094,8 @@ def _draw(state: _State) -> None:
     )
     imgui.begin("##wpgui", None, flags)
 
-    body_height = -imgui.get_frame_height_with_spacing()
+    fullscreen = state.viewing and state.view_mode is not ViewMode.WINDOW
+    body_height = 0 if fullscreen else -imgui.get_frame_height_with_spacing()
     if state.viewing:
         if imgui.begin_child("##viewer", _vec(0, body_height)):
             _draw_viewer(state)
@@ -987,7 +1108,8 @@ def _draw(state: _State) -> None:
             _draw_tabs(state)
         imgui.end_child()
 
-    _draw_status_bar(state)
+    if not fullscreen:
+        _draw_status_bar(state)
     _draw_dialog(state)
 
     imgui.end()
