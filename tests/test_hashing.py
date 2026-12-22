@@ -516,3 +516,15 @@ def test_remove_image_tag_ignores_unknown_image_or_tag(hash_db):
 
     _insert_hash(hash_db, "u1", "/tmp/img1.jpg")
     hashing.remove_image_tag(Path("/tmp/img1.jpg"), "sky")
+
+
+def test_delete_image_removes_row_and_tag_links(hash_db):
+    _insert_hash(hash_db, "u1", "/tmp/img1.jpg")
+    _insert_hash(hash_db, "u2", "/tmp/img2.jpg")
+    hashing.store_image_tags(Path("/tmp/img1.jpg"), [("nature", 0.9)])
+
+    hashing.delete_image(Path("/tmp/img1.jpg"))
+
+    names = [r[0] for r in hash_db.execute("SELECT filename FROM hashes")]
+    assert names == ["/tmp/img2.jpg"]
+    assert hash_db.execute("SELECT COUNT(*) FROM image_tags").fetchone()[0] == 0

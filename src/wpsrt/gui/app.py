@@ -46,6 +46,7 @@ from wpsrt.tools.gallery import (
     GalleryItem,
     Rating,
     add_tag,
+    delete_item,
     filter_items,
     format_size,
     image_info,
@@ -76,12 +77,12 @@ ROUNDING = 4.0
 SELECTED_THICKNESS = 3.0
 HELP_TEXT = (
     "hjkl move  gg/G first/last  0/$ row  ^d/^u page\n"
-    "H/L tab  / search  x clear filters\n"
+    "H/L tab  J/K page  / search  x clear filters\n"
     "m mark  M invert  ^x <key> key-handler\n"
     "Enter view  Esc/Enter close  Space/Backspace next/prev\n"
     "f fullscreen/fit  v actual  t tile  hjkl pan  +/- zoom\n"
     "qweasdyxc snap oversized image to edge/corner\n"
-    "t add tag  u remove tag  U unmark  q quit  +/- size"
+    "F8 delete  t add tag  u remove tag  U unmark  q quit  +/- size"
 )
 MARK_COLOR = imgui.IM_COL32(255, 160, 40, 255)
 MARK_SIZE = 14.0
@@ -129,9 +130,17 @@ class Dialog(enum.Enum):
     NONE = enum.auto()
     ADD_TAG = enum.auto()
     REMOVE_TAG = enum.auto()
+    DELETE = enum.auto()
 
 
-DIALOG_TITLES = {Dialog.ADD_TAG: "Add tag", Dialog.REMOVE_TAG: "Remove tag"}
+DIALOG_TITLES = {
+    Dialog.ADD_TAG: "Add tag",
+    Dialog.REMOVE_TAG: "Remove tag",
+    Dialog.DELETE: "Delete image",
+}
+YES_KEYS = (imgui.Key.y,)
+NO_KEYS = (imgui.Key.n, imgui.Key.enter)
+"""Escape also answers No; Enter takes the default, No."""
 
 
 @dataclass
@@ -426,6 +435,23 @@ def _draw_grid(state: _State) -> None:
             imgui.dummy(_vec(0, CELL_GAP - imgui.get_style().item_spacing.y))
 
 
+def _change_rating(state: _State, rating: Rating) -> None:
+    """Switches tab, keeping the selection's grid position (clamped)."""
+    position = next(
+        (i for i, item in enumerate(state.view()) if item is state.selected), None
+    )
+    state.rating = rating
+    state.invalidate()
+
+    items = state.view()
+    if position is None or not items:
+        state.selected = None
+        return
+
+    state.selected = items[min(position, len(items) - 1)]
+    state.scroll_to_selected = True
+
+
 def _draw_tabs(state: _State) -> None:
     if not imgui.begin_tab_bar("##ratings"):
         return
@@ -445,9 +471,7 @@ def _draw_tabs(state: _State) -> None:
         if not opened:
             continue
         if state.rating is not rating:
-            state.rating = rating
-            state.selected = None
-            state.invalidate()
+            _change_rating(state, rating)
         if imgui.begin_child("##grid"):
             _draw_grid(state)
         imgui.end_child()
@@ -542,6 +566,10 @@ def _shifted_key(state: _State, key: imgui.Key) -> bool:
         _switch_tab(state, -1)
     elif key is imgui.Key.l:
         _switch_tab(state, 1)
+    elif key is imgui.Key.j:
+        _move(state, Motion.PAGE_DOWN)
+    elif key is imgui.Key.k:
+        _move(state, Motion.PAGE_UP)
     elif key is imgui.Key._4:
         _move(state, Motion.ROW_END)
     elif key is imgui.Key.m:
@@ -695,6 +723,10 @@ def _handle_keys(state: _State) -> None:
             _move(state, Motion.HALF_PAGE_UP)
         return
 
+    if imgui.is_key_pressed(imgui.Key.f8, False):
+        _open_dialog(state, Dialog.DELETE)
+        return
+
     if state.viewing:
         _handle_viewer_keys(state)
         return
@@ -705,6 +737,8 @@ def _handle_keys(state: _State) -> None:
         for key in (
             imgui.Key.g,
             imgui.Key.h,
+            imgui.Key.j,
+            imgui.Key.k,
             imgui.Key.l,
             imgui.Key._4,
             imgui.Key.m,
@@ -928,6 +962,50 @@ def _draw_remove_tags(state: _State, item: GalleryItem) -> None:
         pick(state.dialog_cursor)
 
 
+def _delete_selected(state: _State, item: GalleryItem) -> None:
+    """Deletes the file, then selects its neighbour in the view."""
+    items = state.view()
+    index = next((i for i, it in enumerate(items) if it is item), 0)
+    try:
+        delete_item(item)
+    except OSError:
+        logger.exception("Cannot delete %s", item.path)
+        state.status = f"Cannot delete {item.path.name}"
+        return
+
+    state.items = [it for it in state.items if it is not item]
+    state.marks.discard(item.path)
+    state.invalidate()
+
+    remaining = state.view()
+    state.selected = remaining[min(index, len(remaining) - 1)] if remaining else None
+    state.scroll_to_selected = True
+    if not remaining:
+        state.viewing = False
+        _set_view_mode(state, ViewMode.WINDOW)
+
+
+def _draw_delete(state: _State, item: GalleryItem) -> None:
+    """Asks to delete the file. y deletes; n, Enter and Esc keep it."""
+    imgui.text("Delete this file permanently?")
+    imgui.spacing()
+    yes = imgui.button("Yes (y)") or any(
+        imgui.is_key_pressed(k, False) for k in YES_KEYS
+    )
+    imgui.same_line()
+    imgui.set_item_default_focus()
+    no = (
+        imgui.button("No (n)")
+        or imgui.is_key_pressed(imgui.Key.escape, False)
+        or any(imgui.is_key_pressed(k, False) for k in NO_KEYS)
+    )
+    if no:
+        _close_dialog(state)
+    elif yes:
+        _delete_selected(state, item)
+        _close_dialog(state)
+
+
 def _escape_dialog(state: _State) -> None:
     """Esc clears an active untag search first, otherwise closes the dialog."""
     searching = state.dialog is Dialog.REMOVE_TAG and (
@@ -971,7 +1049,9 @@ def _draw_dialog(state: _State) -> None:
 
     imgui.text_wrapped(item.path.name)
     imgui.separator()
-    if imgui.is_key_pressed(imgui.Key.escape, False):
+    if state.dialog is Dialog.DELETE:
+        _draw_delete(state, item)
+    elif imgui.is_key_pressed(imgui.Key.escape, False):
         _escape_dialog(state)
     elif state.dialog is Dialog.ADD_TAG:
         _draw_add_tags(state, item)

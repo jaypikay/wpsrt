@@ -119,3 +119,17 @@ def test_remove_tag_persists_and_returns_updated_item(
 
     assert removed == [(item.path, "sky")]
     assert updated.tags == (("sea", 0.6),)
+
+
+def test_delete_item_removes_file_and_db_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "a.jpg"
+    path.write_bytes(b"x")
+    forgotten: list[Path] = []
+    monkeypatch.setattr(hashing, "delete_image", forgotten.append)
+
+    gallery.delete_item(_item(str(path)))
+
+    assert not path.exists()
+    assert forgotten == [path]

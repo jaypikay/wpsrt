@@ -73,6 +73,16 @@ def remove_tag(item: GalleryItem, tag: str) -> GalleryItem:
     return replace(item, tags=tuple(entry for entry in item.tags if entry[0] != tag))
 
 
+def delete_item(item: GalleryItem) -> None:
+    """Deletes the image file, then drops it from the hash database.
+
+    Raises:
+        OSError: If the file cannot be removed; the database is untouched.
+    """
+    item.path.unlink(missing_ok=True)
+    hashing.delete_image(item.path)
+
+
 def filter_items(
     items: Iterable[GalleryItem], rating: Rating, required_tags: set[str]
 ) -> list[GalleryItem]:

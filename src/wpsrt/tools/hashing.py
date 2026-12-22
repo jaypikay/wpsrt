@@ -256,6 +256,17 @@ def remove_image_tag(filename: Path, tag: str) -> None:
     db_con.commit()
 
 
+def delete_image(filename: Path) -> None:
+    """Forgets an image: its hashes row, and its tag links by cascade.
+
+    Args:
+        filename: The image path as recorded in the hash database.
+    """
+    db_con = init_hashdb()
+    db_con.execute("DELETE FROM hashes WHERE filename=?", (filename.as_posix(),))
+    db_con.commit()
+
+
 def get_tagged_filenames() -> set[str]:
     """Returns filenames in the hash database that already have at least one tag."""
     db_con = init_hashdb()

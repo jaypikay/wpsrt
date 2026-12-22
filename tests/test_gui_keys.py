@@ -550,3 +550,65 @@ def test_slash_character_focuses_gallery_search_on_any_layout(gui: Harness):
     _type(gui, "/")
 
     assert gui.state.focus_search
+
+
+def _two_tabs() -> app._State:
+    sfw = [GalleryItem(Path(f"/r/SFW/{i}.jpg"), Rating.SFW, ()) for i in range(5)]
+    nsfw = [GalleryItem(Path(f"/r/NSFW/{i}.jpg"), Rating.NSFW, ()) for i in range(3)]
+    return app._State(items=sfw + nsfw, selected=sfw[3])
+
+
+def test_tab_switch_keeps_selection_position():
+    state = _two_tabs()
+
+    app._change_rating(state, Rating.NSFW)
+
+    assert state.selected is state.view()[3 - 1]
+
+
+def test_tab_switch_keeps_position_when_it_exists():
+    state = _two_tabs()
+    state.selected = state.view()[1]
+
+    app._change_rating(state, Rating.NSFW)
+
+    assert state.selected is state.view()[1]
+
+
+def test_delete_selected_removes_item_and_selects_neighbour(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state = _two_tabs()
+    deleted: list[GalleryItem] = []
+    monkeypatch.setattr(app, "delete_item", deleted.append)
+    target = state.selected
+    following = state.view()[4]
+
+    app._delete_selected(state, target)
+
+    assert deleted == [target]
+    assert target not in state.items
+    assert state.selected is following
+
+
+def test_delete_selected_keeps_item_when_file_cannot_be_removed(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state = _two_tabs()
+
+    def fail(item: GalleryItem) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(app, "delete_item", fail)
+    target = state.selected
+
+    app._delete_selected(state, target)
+
+    assert target in state.items
+    assert state.selected is target
+
+
+def test_f8_opens_delete_dialog(gui: Harness):
+    gui.press(imgui.Key.f8)
+
+    assert gui.state.dialog is app.Dialog.DELETE

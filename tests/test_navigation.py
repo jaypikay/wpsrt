@@ -36,3 +36,13 @@ def test_move_index_half_page_keeps_column_and_clamps():
     assert move_index(1, COUNT, COLUMNS, Motion.HALF_PAGE_DOWN, page_rows=2) == 5
     assert move_index(9, COUNT, COLUMNS, Motion.HALF_PAGE_DOWN, page_rows=8) == 9
     assert move_index(5, COUNT, COLUMNS, Motion.HALF_PAGE_UP, page_rows=8) == 1
+
+
+def test_page_down_moves_a_full_page() -> None:
+    assert move_index(1, COUNT, COLUMNS, Motion.PAGE_DOWN, page_rows=2) == 9
+    assert move_index(9, COUNT, COLUMNS, Motion.PAGE_DOWN, page_rows=8) == 9
+
+
+def test_page_up_moves_a_full_page() -> None:
+    assert move_index(9, COUNT, COLUMNS, Motion.PAGE_UP, page_rows=2) == 1
+    assert move_index(5, COUNT, COLUMNS, Motion.PAGE_UP, page_rows=8) == 1
