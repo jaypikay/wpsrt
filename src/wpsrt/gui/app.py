@@ -17,6 +17,7 @@ from __future__ import annotations
 import enum
 import logging
 import math
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -126,6 +127,8 @@ class _State:
     dialog_search: str = ""
     dialog_generation: int = 0
     dialog_refocus: bool = False
+    dialog_cursor: int = 0
+    dialog_moved: bool = False
     quit_requested: bool = False
     columns: int = 1
     page_rows: int = 1
@@ -686,22 +689,65 @@ def _add_and_refocus(state: _State, item: GalleryItem, tag: str) -> None:
     """
     _update_item(state, item, add_tag(item, tag))
     state.dialog_search = ""
+    state.dialog_cursor = 0
     state.dialog_generation += 1
     state.dialog_refocus = True
 
 
+def _step_cursor(cursor: int, delta: int, count: int) -> int:
+    """Moves a list cursor by ``delta``, staying within ``0..count-1``."""
+    if count == 0:
+        return 0
+    return max(0, min(cursor + delta, count - 1))
+
+
+def _cursor_delta(down: tuple[imgui.Key, ...], up: tuple[imgui.Key, ...]) -> int:
+    """Returns +1 / -1 when a down / up key was pressed this frame."""
+    pressed_down = any(imgui.is_key_pressed(key) for key in down)
+    pressed_up = any(imgui.is_key_pressed(key) for key in up)
+    return int(pressed_down) - int(pressed_up)
+
+
+def _draw_choices(
+    state: _State, labels: list[str], on_pick: Callable[[int], None]
+) -> None:
+    """Draws a list with a keyboard cursor; a click picks that entry."""
+    scroll = state.dialog_moved
+    state.dialog_moved = False
+    for index, label in enumerate(labels):
+        highlighted = index == state.dialog_cursor
+        if imgui.selectable(label, highlighted)[0]:
+            on_pick(index)
+            return
+        if highlighted and scroll:
+            imgui.set_scroll_here_y()
+
+
+def _move_cursor(state: _State, delta: int, count: int) -> None:
+    if delta == 0:
+        return
+    state.dialog_cursor = _step_cursor(state.dialog_cursor, delta, count)
+    state.dialog_moved = True
+
+
 def _draw_add_tags(state: _State, item: GalleryItem) -> None:
-    """Lists existing tags the image lacks; click or Enter adds one."""
+    """Lists existing tags the image lacks.
+
+    Up/Down move the highlight, Enter or a click adds that tag.
+    """
     if imgui.is_window_appearing() or state.dialog_refocus:
         imgui.set_keyboard_focus_here()
         state.dialog_refocus = False
     imgui.set_next_item_width(-1)
+    previous = state.dialog_search
     entered, state.dialog_search = imgui.input_text_with_hint(
         f"##tagsearch{state.dialog_generation}",
-        "search tags (Enter: add first match)",
+        "search tags (Up/Down, Enter: add)",
         state.dialog_search,
         imgui.InputTextFlags_.enter_returns_true.value,
     )
+    if state.dialog_search != previous:
+        state.dialog_cursor = 0
 
     needle = state.dialog_search.strip().lower()
     have = {tag for tag, _ in item.tags}
@@ -709,32 +755,56 @@ def _draw_add_tags(state: _State, item: GalleryItem) -> None:
         tag
         for tag, _ in tag_counts(state.items)
         if tag not in have and needle in tag.lower()
-    ]
+    ][:MAX_DIALOG_TAGS]
+    _move_cursor(
+        state,
+        _cursor_delta((imgui.Key.down_arrow,), (imgui.Key.up_arrow,)),
+        len(candidates),
+    )
+    state.dialog_cursor = _step_cursor(state.dialog_cursor, 0, len(candidates))
+
     if entered:
-        if not needle or not candidates:
+        if candidates:
+            _add_and_refocus(state, item, candidates[state.dialog_cursor])
+        else:
             _close_dialog(state)
-            return
-        _add_and_refocus(state, item, candidates[0])
         return
 
+    def pick(index: int) -> None:
+        _add_and_refocus(state, item, candidates[index])
+
     if imgui.begin_child("##candidates"):
-        for tag in candidates[:MAX_DIALOG_TAGS]:
-            if imgui.selectable(tag, False)[0]:
-                _add_and_refocus(state, item, tag)
-                break
+        _draw_choices(state, candidates, pick)
     imgui.end_child()
 
 
 def _draw_remove_tags(state: _State, item: GalleryItem) -> None:
-    """Lists the image's tags; click removes one."""
+    """Lists the image's tags.
+
+    Up/Down or j/k move the highlight, Enter or a click removes that tag.
+    """
     if not item.tags:
         imgui.text_disabled("No tags")
-    for tag, confidence in item.tags:
-        if imgui.selectable(f"{tag}  {confidence:.2f}", False)[0]:
-            _update_item(state, item, remove_tag(item, tag))
-            break
+        if imgui.is_key_pressed(imgui.Key.enter, False):
+            _close_dialog(state)
+        return
+
+    imgui.text_disabled("j/k or arrows: move  Enter: remove  Esc: close")
+    delta = _cursor_delta(
+        (imgui.Key.down_arrow, imgui.Key.j), (imgui.Key.up_arrow, imgui.Key.k)
+    )
+    _move_cursor(state, delta, len(item.tags))
+    state.dialog_cursor = _step_cursor(state.dialog_cursor, 0, len(item.tags))
+
+    def pick(index: int) -> None:
+        _update_item(state, item, remove_tag(item, item.tags[index][0]))
+
+    labels = [f"{tag}  {confidence:.2f}" for tag, confidence in item.tags]
+    if imgui.begin_child("##assigned"):
+        _draw_choices(state, labels, pick)
+    imgui.end_child()
     if imgui.is_key_pressed(imgui.Key.enter, False):
-        _close_dialog(state)
+        pick(state.dialog_cursor)
 
 
 def _draw_dialog(state: _State) -> None:
@@ -751,6 +821,7 @@ def _draw_dialog(state: _State) -> None:
         imgui.open_popup(title)
         state.dialog_opening = False
         state.dialog_search = ""
+        state.dialog_cursor = 0
 
     center = imgui.get_main_viewport().get_center()
     appearing = imgui.Cond_.appearing.value

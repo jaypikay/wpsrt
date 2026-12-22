@@ -379,3 +379,113 @@ def test_resizing_keeps_selection_in_view(gui: Harness):
     _type(gui, "+")
 
     assert gui.state.scroll_to_selected
+
+
+def _tagged(gui: Harness, index: int, *names: str) -> GalleryItem:
+    item = GalleryItem(
+        gui.state.items[index].path, Rating.SFW, tuple((n, 0.9) for n in names)
+    )
+    gui.state.items[index] = item
+    if index == 0:
+        gui.state.selected = item
+    return item
+
+
+def _tap(gui: Harness, key: imgui.Key) -> None:
+    _draw_dialog_frames(gui, 2, (key, True))
+    _draw_dialog_frames(gui, 2, (key, False))
+
+
+def test_add_dialog_arrows_choose_tag_to_add(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch
+):
+    from wpsrt.tools import hashing
+
+    stored: list = []
+    monkeypatch.setattr(
+        hashing, "store_image_tags", lambda path, tags: stored.append(tags)
+    )
+    _tagged(gui, 1, "alpha", "beta", "gamma")
+    gui.press(imgui.Key.t)
+    _draw_dialog_frames(gui, 2)
+
+    _tap(gui, imgui.Key.down_arrow)
+    _tap(gui, imgui.Key.down_arrow)
+    _tap(gui, imgui.Key.up_arrow)
+    _tap(gui, imgui.Key.enter)
+
+    assert stored == [[("beta", 1.0)]]
+
+
+def test_add_dialog_cursor_stops_at_list_ends(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch
+):
+    from wpsrt.tools import hashing
+
+    stored: list = []
+    monkeypatch.setattr(
+        hashing, "store_image_tags", lambda path, tags: stored.append(tags)
+    )
+    _tagged(gui, 1, "alpha", "beta")
+    gui.press(imgui.Key.t)
+    _draw_dialog_frames(gui, 2)
+
+    for _ in range(5):
+        _tap(gui, imgui.Key.down_arrow)
+    _tap(gui, imgui.Key.enter)
+
+    assert stored == [[("beta", 1.0)]]
+
+
+def test_remove_dialog_arrows_and_jk_choose_tag_to_remove(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch
+):
+    from wpsrt.tools import hashing
+
+    removed: list = []
+    monkeypatch.setattr(
+        hashing, "remove_image_tag", lambda path, tag: removed.append(tag)
+    )
+    _tagged(gui, 0, "a", "b", "c", "d")
+    gui.press(imgui.Key.u)
+    _draw_dialog_frames(gui, 2)
+
+    _tap(gui, imgui.Key.j)
+    _tap(gui, imgui.Key.down_arrow)
+    _tap(gui, imgui.Key.k)
+    _tap(gui, imgui.Key.enter)
+    assert removed == ["b"]
+    assert gui.state.dialog is app.Dialog.REMOVE_TAG
+
+    _tap(gui, imgui.Key.up_arrow)
+    _tap(gui, imgui.Key.enter)
+    assert removed == ["b", "a"]
+
+
+def test_remove_dialog_cursor_clamps_after_removing_last(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch
+):
+    from wpsrt.tools import hashing
+
+    removed: list = []
+    monkeypatch.setattr(
+        hashing, "remove_image_tag", lambda path, tag: removed.append(tag)
+    )
+    _tagged(gui, 0, "a", "b")
+    gui.press(imgui.Key.u)
+    _draw_dialog_frames(gui, 2)
+
+    _tap(gui, imgui.Key.j)
+    _tap(gui, imgui.Key.enter)
+    _tap(gui, imgui.Key.enter)
+
+    assert removed == ["b", "a"]
+
+
+def test_remove_dialog_enter_closes_when_no_tags(gui: Harness):
+    gui.press(imgui.Key.u)
+    _draw_dialog_frames(gui, 2)
+
+    _tap(gui, imgui.Key.enter)
+
+    assert gui.state.dialog is app.Dialog.NONE
