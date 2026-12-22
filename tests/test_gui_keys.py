@@ -282,3 +282,52 @@ def test_add_dialog_refocuses_empty_input_after_adding(
     _draw_dialog_frames(gui, 2)
 
     assert gui.state.dialog_search == "x"
+
+
+class _FakeTexture:
+    texture_id = 1
+
+    def size_im_vec2(self) -> imgui.ImVec2:
+        return imgui.ImVec2(1920, 1080)
+
+
+class _FakeThumbs:
+    cached_count = 0
+
+    def get(self, path: Path) -> _FakeTexture:
+        return _FakeTexture()
+
+
+@pytest.mark.parametrize("tag_count", [0, 3, 40])
+def test_sidebar_preview_size_is_stable_at_every_window_height(
+    gui: Harness, monkeypatch: pytest.MonkeyPatch, tag_count: int
+):
+    """A scrollbar appearing must not resize the preview and flip back."""
+    sizes: list[float] = []
+    original = imgui.image
+
+    def record(ref, size, *args):
+        sizes.append(size.x)
+        return original(ref, size, *args)
+
+    monkeypatch.setattr(imgui, "image", record)
+    tags = tuple((f"tag{i}", 0.9) for i in range(tag_count))
+    item = GalleryItem(Path("/r/SFW/a.jpg"), Rating.SFW, tags)
+    state = app._State(items=[item], selected=item, thumbs=_FakeThumbs())
+
+    unstable = []
+    for height in range(300, 1100, 3):
+        gui.io.display_size = imgui.ImVec2(1000, height)
+        sizes.clear()
+        for _ in range(6):
+            imgui.new_frame()
+            imgui.set_next_window_pos(imgui.ImVec2(0, 0))
+            imgui.set_next_window_size(imgui.ImVec2(1000, height))
+            imgui.begin("w", None, imgui.WindowFlags_.no_decoration.value)
+            app._draw_sidebar_pane(state, -imgui.get_frame_height_with_spacing())
+            imgui.end()
+            imgui.end_frame()
+        if len(set(sizes[1:])) > 1:
+            unstable.append(height)
+
+    assert unstable == []

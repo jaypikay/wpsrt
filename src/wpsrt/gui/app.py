@@ -53,6 +53,8 @@ MIN_CELL = 96
 MAX_CELL = 384
 DEFAULT_CELL = 200
 MAX_TAGS_SHOWN = 300
+PREVIEW_MAX_HEIGHT = 0.4
+"""Share of the details pane height the preview may take."""
 SELECTED_COLOR = imgui.IM_COL32(80, 160, 255, 255)
 PLACEHOLDER_COLOR = imgui.IM_COL32(50, 50, 55, 255)
 BACKGROUND_COLOR = imgui.IM_COL32(30, 30, 34, 255)
@@ -167,6 +169,15 @@ def _fit(texture: immvision.GlTexture, box: float) -> tuple[float, float]:
     return size.x * scale, size.y * scale
 
 
+def _fit_in(
+    texture: immvision.GlTexture, max_width: float, max_height: float
+) -> tuple[float, float]:
+    """Scales a texture to fit a box, keeping aspect."""
+    size = texture.size_im_vec2()
+    scale = min(max_width / max(size.x, 1.0), max_height / max(size.y, 1.0))
+    return size.x * scale, size.y * scale
+
+
 def _draw_tag_filter(state: _State) -> None:
     imgui.text("Tag filter")
     imgui.set_next_item_width(-1)
@@ -218,8 +229,22 @@ def _draw_tag_filter(state: _State) -> None:
 
 
 def _draw_details(state: _State) -> None:
-    item = state.selected
+    """Draws the selected image's details in a scrollable pane.
+
+    The pane always shows its scrollbar. Sizing the preview from the width
+    left beside a scrollbar that only appears on overflow makes the layout
+    flip every frame: overflow -> scrollbar -> narrower, shorter preview ->
+    no overflow -> no scrollbar -> wider preview -> overflow ...
+    """
     imgui.separator()
+    always_scrollbar = imgui.WindowFlags_.always_vertical_scrollbar.value
+    if imgui.begin_child("##details", _vec(0, 0), 0, always_scrollbar):
+        _draw_details_body(state)
+    imgui.end_child()
+
+
+def _draw_details_body(state: _State) -> None:
+    item = state.selected
     if item is None:
         imgui.text_disabled("Select an image")
         return
@@ -229,7 +254,8 @@ def _draw_details(state: _State) -> None:
 
     texture = state.thumbs.get(item.path) if state.thumbs else None
     if texture is not None:
-        width, height = _fit(texture, imgui.get_content_region_avail().x - 8)
+        avail = imgui.get_content_region_avail()
+        width, height = _fit_in(texture, avail.x, avail.y * PREVIEW_MAX_HEIGHT)
         imgui.image(imgui.ImTextureRef(texture.texture_id), _vec(width, height))
 
     if not item.tags:
@@ -242,6 +268,17 @@ def _draw_details(state: _State) -> None:
         imgui.same_line()
         if imgui.selectable(f"{tag}  {confidence:.2f}", tag in state.required_tags)[0]:
             state.required_tags.add(tag)
+
+
+def _draw_sidebar_pane(state: _State, height: float) -> None:
+    """Draws the fixed-size sidebar; it never scrolls, its parts do."""
+    no_scroll = (
+        imgui.WindowFlags_.no_scrollbar.value
+        | imgui.WindowFlags_.no_scroll_with_mouse.value
+    )
+    if imgui.begin_child("##sidebar", _vec(SIDEBAR_WIDTH, height), 0, no_scroll):
+        _draw_sidebar(state)
+    imgui.end_child()
 
 
 def _draw_sidebar(state: _State) -> None:
@@ -815,9 +852,7 @@ def _draw(state: _State) -> None:
             _draw_viewer(state)
         imgui.end_child()
     else:
-        if imgui.begin_child("##sidebar", _vec(SIDEBAR_WIDTH, body_height)):
-            _draw_sidebar(state)
-        imgui.end_child()
+        _draw_sidebar_pane(state, body_height)
 
         imgui.same_line()
         if imgui.begin_child("##main", _vec(0, body_height)):
