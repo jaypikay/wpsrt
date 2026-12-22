@@ -166,11 +166,9 @@ CLASS_LABELS: dict[str, list[str]] = {
         "piercing",
         "porn",
         "pornography",
-        "pr0n",
         "pubic hair",
         "pubic mound",
         "pussy",
-        "rule 34",
         "semen",
         "sex",
         "sex toy",
@@ -185,7 +183,6 @@ CLASS_LABELS: dict[str, list[str]] = {
         "vagina",
         "vibrator",
         "vulva",
-        "xxx",
     ],
 }
 LABELS = list(chain.from_iterable(CLASS_LABELS.values()))
