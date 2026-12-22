@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 THUMB_SIZE = 384
 FULL_SIZE = 4096
 WORKER_COUNT = 4
+BACKGROUND_WORKERS = 2
 MAX_TEXTURES = 600
 MAX_FULL_TEXTURES = 5
 UPLOADS_PER_FRAME = 8
@@ -51,6 +52,9 @@ class ThumbnailCache:
         self._max_side = max_side
         self._max_textures = max_textures
         self._pool = ThreadPoolExecutor(max_workers=WORKER_COUNT)
+        # Separate pool: precaching must never queue ahead of visible rows.
+        self._background = ThreadPoolExecutor(max_workers=BACKGROUND_WORKERS)
+        self._queued: set[Path] = set()
         self._decoded: queue.Queue[tuple[Path, np.ndarray | None]] = queue.Queue()
         self._pending: set[Path] = set()
         self._textures: OrderedDict[Path, immvision.GlTexture] = OrderedDict()
@@ -98,13 +102,37 @@ class ThumbnailCache:
         if self._use_disk_cache:
             self._pool.submit(self._scan, list(paths))
 
+    def precache(self, paths: list[Path]) -> None:
+        """Builds missing disk previews in the background, in the given order."""
+        if not self._use_disk_cache:
+            return
+
+        for path in paths:
+            if path in self._queued:
+                continue
+            self._queued.add(path)
+            self._background.submit(self._precache, path)
+
     def close(self) -> None:
         """Stops the workers without waiting for queued decodes."""
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._background.shutdown(wait=False, cancel_futures=True)
 
     def _scan(self, paths: list[Path]) -> None:
         """Worker: marks every path that already has a fresh preview."""
         self._cached.update(path for path in paths if is_fresh(path, self._max_side))
+
+    def _precache(self, path: Path) -> None:
+        """Background worker: ensures ``path`` has a fresh disk preview."""
+        if path in self._cached:
+            return
+
+        try:
+            load_thumbnail(path, self._max_side)
+        except (OSError, Image.DecompressionBombError):
+            logger.debug("Cannot precache preview: %s", path)
+            return
+        self._cached.add(path)
 
     def _decode(self, path: Path) -> None:
         """Worker: decodes ``path`` into an RGBA array, ``None`` on failure."""

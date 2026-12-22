@@ -247,8 +247,7 @@ def _draw_details(state: _State) -> None:
 def _draw_sidebar(state: _State) -> None:
     if imgui.button("Reload"):
         state.items = load_items()
-        if state.thumbs is not None:
-            state.thumbs.scan([item.path for item in state.items])
+        _start_caching(state)
         state.selected = None
         state.invalidate()
 
@@ -750,6 +749,20 @@ def _draw_viewer(state: _State) -> None:
     imgui.image(imgui.ImTextureRef(texture.texture_id), _vec(width, height))
 
 
+def _start_caching(state: _State) -> None:
+    """Counts cached previews, then builds the missing ones in the background.
+
+    The active tab goes first so what is on screen is ready soonest.
+    """
+    if state.thumbs is None:
+        return
+
+    ordered = sorted(state.items, key=lambda item: item.rating is not state.rating)
+    paths = [item.path for item in ordered]
+    state.thumbs.scan(paths)
+    state.thumbs.precache(paths)
+
+
 def _cache_status(cached: int, total: int) -> str:
     """Builds ``Previews 5/20 (25%)``; empty when there is nothing to cache."""
     if total == 0:
@@ -848,7 +861,7 @@ def main(clean: bool, purge: bool) -> None:
     def _init() -> None:
         # GL context exists only once the window is up.
         state.thumbs = ThumbnailCache(use_disk_cache=True)
-        state.thumbs.scan([item.path for item in state.items])
+        _start_caching(state)
         state.full = ThumbnailCache(FULL_SIZE, MAX_FULL_TEXTURES)
 
     def _shutdown() -> None:

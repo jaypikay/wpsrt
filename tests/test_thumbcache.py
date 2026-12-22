@@ -186,3 +186,58 @@ def test_cache_status_text_shows_count_and_percent():
 
     assert app._cache_status(5, 20) == "Previews 5/20 (25%)"
     assert app._cache_status(0, 0) == ""
+
+
+def test_precache_builds_all_previews_in_background(cache: Path, temp_dir: Path):
+    from wpsrt.gui.thumbnails import ThumbnailCache
+
+    sources = [_image(temp_dir / f"{name}.png") for name in "abc"]
+    thumbs = ThumbnailCache(SIZE, use_disk_cache=True)
+
+    thumbs.precache(sources)
+
+    assert _wait_for(lambda: thumbs.cached_count == 3)
+    assert all(thumbcache.is_fresh(source, SIZE) for source in sources)
+    thumbs.close()
+
+
+def test_precache_skips_unreadable_images_and_continues(cache: Path, temp_dir: Path):
+    from wpsrt.gui.thumbnails import ThumbnailCache
+
+    broken = temp_dir / "broken.png"
+    broken.write_text("nope")
+    good = _image(temp_dir / "good.png")
+    thumbs = ThumbnailCache(SIZE, use_disk_cache=True)
+
+    thumbs.precache([broken, temp_dir / "missing.png", good])
+
+    assert _wait_for(lambda: thumbs.cached_count == 1)
+    thumbs.close()
+
+
+def test_precache_counts_fresh_previews_without_rewriting(cache: Path, temp_dir: Path):
+    from wpsrt.gui.thumbnails import ThumbnailCache
+
+    source = _image(temp_dir / "a.png")
+    thumbcache.load_thumbnail(source, SIZE)
+    marker = thumbcache.cache_path(source, SIZE).stat().st_mtime_ns
+    thumbs = ThumbnailCache(SIZE, use_disk_cache=True)
+
+    thumbs.precache([source, source])
+
+    assert _wait_for(lambda: thumbs.cached_count == 1)
+    assert thumbcache.cache_path(source, SIZE).stat().st_mtime_ns == marker
+    thumbs.close()
+
+
+def test_precache_is_disabled_without_disk_cache(cache: Path, temp_dir: Path):
+    from wpsrt.gui.thumbnails import ThumbnailCache
+
+    source = _image(temp_dir / "a.png")
+    thumbs = ThumbnailCache(SIZE)
+
+    thumbs.precache([source])
+
+    assert thumbs.cached_count == 0
+    assert not thumbcache.cache_path(source, SIZE).exists()
+    thumbs.close()
