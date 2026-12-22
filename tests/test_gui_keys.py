@@ -331,3 +331,51 @@ def test_sidebar_preview_size_is_stable_at_every_window_height(
             unstable.append(height)
 
     assert unstable == []
+
+
+def _type(gui: Harness, text: str) -> None:
+    gui.io.add_input_characters_utf8(text)
+    gui.frame()
+    gui.frame()
+
+
+def test_plus_enlarges_and_minus_shrinks_gallery_cells(gui: Harness):
+    start = gui.state.cell_size
+
+    _type(gui, "+")
+    assert gui.state.cell_size == start + app.CELL_STEP
+
+    _type(gui, "-")
+    _type(gui, "-")
+    assert gui.state.cell_size == start - app.CELL_STEP
+
+
+def test_cell_size_is_clamped(gui: Harness):
+    for _ in range(40):
+        _type(gui, "-")
+    assert gui.state.cell_size == app.MIN_CELL
+
+    for _ in range(40):
+        _type(gui, "+")
+    assert gui.state.cell_size == app.MAX_CELL
+
+
+def test_plus_minus_ignored_in_viewer_and_dialog(gui: Harness):
+    start = gui.state.cell_size
+    gui.press(imgui.Key.enter)
+
+    _type(gui, "+")
+    assert gui.state.cell_size == start
+
+    gui.press(imgui.Key.enter)
+    gui.press(imgui.Key.t)
+    _type(gui, "-")
+    assert gui.state.cell_size == start
+
+
+def test_resizing_keeps_selection_in_view(gui: Harness):
+    gui.state.scroll_to_selected = False
+
+    _type(gui, "+")
+
+    assert gui.state.scroll_to_selected

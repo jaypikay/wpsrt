@@ -49,6 +49,7 @@ WINDOW_SIZE = (1400, 900)
 INI_FILE = xdg_config_home() / "wpsrt" / "wpgui.ini"
 SIDEBAR_WIDTH = 320
 CELL_GAP = 8
+CELL_STEP = 16
 MIN_CELL = 96
 MAX_CELL = 384
 DEFAULT_CELL = 200
@@ -65,7 +66,7 @@ HELP_TEXT = (
     "H/L tab  / search  x clear filters\n"
     "m mark  M invert  ^x <key> key-handler\n"
     "Enter view  Esc/Enter close  Space/Backspace next/prev\n"
-    "t add tag  u remove tag  U unmark  q quit"
+    "t add tag  u remove tag  U unmark  q quit  +/- size"
 )
 MARK_COLOR = imgui.IM_COL32(255, 160, 40, 255)
 MARK_SIZE = 14.0
@@ -547,6 +548,22 @@ def _handle_viewer_keys(state: _State) -> None:
         _handle_tag_keys(state)
 
 
+def _handle_zoom_chars(state: _State) -> None:
+    """``+`` / ``-`` resize the gallery cells.
+
+    Reads typed characters rather than keys, so it works on any keyboard
+    layout: ``+`` is Shift+= on US but its own key on German layouts.
+    """
+    typed = "".join(chr(char) for char in imgui.get_io().input_queue_characters)
+    step = typed.count("+") + typed.count("=") - typed.count("-")
+    if step == 0:
+        return
+
+    size = state.cell_size + step * CELL_STEP
+    state.cell_size = max(MIN_CELL, min(MAX_CELL, size))
+    state.scroll_to_selected = True
+
+
 def _handle_keys(state: _State) -> None:
     """Applies vim-style keys unless a text field has keyboard focus."""
     io = imgui.get_io()
@@ -575,6 +592,8 @@ def _handle_keys(state: _State) -> None:
     if state.viewing:
         _handle_viewer_keys(state)
         return
+
+    _handle_zoom_chars(state)
 
     if io.key_shift:
         for key in (
