@@ -58,7 +58,7 @@ HELP_TEXT = (
     "hjkl move  gg/G first/last  0/$ row  ^d/^u page\n"
     "H/L tab  / search  x clear filters\n"
     "m mark  M invert  u unmark  ^x <key> key-handler\n"
-    "Enter view  Esc close  Space/Backspace next/prev"
+    "Enter view  Esc/Enter close  Space/Backspace next/prev"
 )
 MARK_COLOR = imgui.IM_COL32(255, 160, 40, 255)
 MARK_SIZE = 14.0
@@ -70,6 +70,7 @@ CANCEL_KEYS: tuple[imgui.Key, ...] = (
     imgui.Key.backspace,
 )
 """Keys that leave ``Ctrl-x`` mode without calling the handler."""
+CLOSE_VIEWER_KEYS = (imgui.Key.escape, imgui.Key.enter)
 PREFIX_STATUS = "C-x ... (Esc cancels)"
 
 # Single-key motions, applied when no modifier is held.
@@ -457,8 +458,8 @@ def _shifted_key(state: _State, key: imgui.Key) -> bool:
 
 
 def _handle_viewer_keys(state: _State) -> None:
-    """Esc closes the viewer, Space/Backspace step to the next/previous image."""
-    if imgui.is_key_pressed(imgui.Key.escape, False):
+    """Esc/Enter close the viewer, Space/Backspace step to the next/previous image."""
+    if any(imgui.is_key_pressed(key, False) for key in CLOSE_VIEWER_KEYS):
         state.viewing = False
         state.scroll_to_selected = True
     elif imgui.is_key_pressed(imgui.Key.space):

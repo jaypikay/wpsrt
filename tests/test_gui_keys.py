@@ -149,3 +149,13 @@ def test_space_does_nothing_in_grid(gui: Harness):
 
     assert gui.state.selected.path.name == "0.jpg"
     assert not gui.state.viewing
+
+
+def test_enter_closes_viewer(gui: Harness):
+    gui.press(imgui.Key.enter)
+    gui.press(imgui.Key.space)
+
+    gui.press(imgui.Key.enter)
+
+    assert not gui.state.viewing
+    assert gui.state.selected.path.name == "1.jpg"
