@@ -19,6 +19,8 @@ import numpy as np
 from imgui_bundle import immvision
 from PIL import Image
 
+from wpsrt.tools.thumbcache import load_thumbnail
+
 logger = logging.getLogger(__name__)
 
 THUMB_SIZE = 384
@@ -35,11 +37,17 @@ class ThumbnailCache:
     Args:
         max_side: Longest edge images are downscaled to.
         max_textures: Textures kept before the least recently used is freed.
+        use_disk_cache: Keep decoded previews in ``~/.cache/wpsrt``. Meant
+            for small thumbnails; full-size images are not worth caching.
     """
 
     def __init__(
-        self, max_side: int = THUMB_SIZE, max_textures: int = MAX_TEXTURES
+        self,
+        max_side: int = THUMB_SIZE,
+        max_textures: int = MAX_TEXTURES,
+        use_disk_cache: bool = False,
     ) -> None:
+        self._use_disk_cache = use_disk_cache
         self._max_side = max_side
         self._max_textures = max_textures
         self._pool = ThreadPoolExecutor(max_workers=WORKER_COUNT)
@@ -86,10 +94,13 @@ class ThumbnailCache:
     def _decode(self, path: Path) -> None:
         """Worker: decodes ``path`` into an RGBA array, ``None`` on failure."""
         try:
-            with Image.open(path) as image:
-                image.draft("RGB", (self._max_side, self._max_side))
-                image.thumbnail((self._max_side, self._max_side))
-                pixels = np.asarray(image.convert("RGBA"))
+            if self._use_disk_cache:
+                pixels = np.asarray(load_thumbnail(path, self._max_side))
+            else:
+                with Image.open(path) as image:
+                    image.draft("RGB", (self._max_side, self._max_side))
+                    image.thumbnail((self._max_side, self._max_side))
+                    pixels = np.asarray(image.convert("RGBA"))
         except (OSError, Image.DecompressionBombError):
             logger.warning("Cannot load thumbnail: %s", path)
             pixels = None

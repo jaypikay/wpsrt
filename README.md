@@ -62,3 +62,12 @@ install -Dm755 scripts/key-handler ~/.config/wpsrt/key-handler
 
 The example script sets the wallpaper on `w` (swww, hyprpaper, feh or
 GNOME) and copies paths on `y`.
+
+## wpgui cache
+
+Gallery previews are cached sxiv-style in `~/.cache/wpsrt/thumbnails/`.
+
+```bash
+wpgui --clean   # delete previews of images that no longer exist
+wpgui --purge   # empty ~/.cache/wpsrt (including the onnx cache)
+```

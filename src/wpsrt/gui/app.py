@@ -28,6 +28,7 @@ from xdg_base_dirs import xdg_config_home
 from wpsrt.gui.keys import NAMEABLE_KEYS, key_name
 from wpsrt.gui.navigation import Motion, move_index
 from wpsrt.gui.thumbnails import FULL_SIZE, MAX_FULL_TEXTURES, ThumbnailCache
+from wpsrt.tools import thumbcache
 from wpsrt.tools.gallery import (
     GalleryItem,
     Rating,
@@ -795,8 +796,28 @@ def _draw(state: _State) -> None:
 
 
 @click.command()
-def main() -> None:
+@click.option(
+    "--clean",
+    is_flag=True,
+    default=False,
+    help="Delete cached previews of images that no longer exist, then exit.",
+)
+@click.option(
+    "--purge",
+    is_flag=True,
+    default=False,
+    help="Empty the wpsrt cache directory, then exit.",
+)
+def main(clean: bool, purge: bool) -> None:
     """Browse tagged wallpapers in a filterable SFW/NSFW gallery."""
+    if purge:
+        click.echo(f"Purged {thumbcache.purge_cache()} file(s) from the cache")
+        return
+    if clean:
+        click.echo(f"Removed {thumbcache.clean_cache()} orphaned preview(s)")
+        return
+
+    thumbcache.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     state = _State(items=load_items())
     if not state.items:
         logger.warning("Hash database is empty; run `wphash` and `wphash -m tag`")
@@ -804,7 +825,7 @@ def main() -> None:
 
     def _init() -> None:
         # GL context exists only once the window is up.
-        state.thumbs = ThumbnailCache()
+        state.thumbs = ThumbnailCache(use_disk_cache=True)
         state.full = ThumbnailCache(FULL_SIZE, MAX_FULL_TEXTURES)
 
     def _shutdown() -> None:
